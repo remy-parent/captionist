@@ -36,6 +36,10 @@ export type DraftDto = {
   photoContext?: string;
   /** Tones the caption was written with (missing in drafts saved before tones existed = funny). */
   tones?: Tone[];
+  /** Claude's caption as generated, before any edit by the user (used to learn from rewrites). */
+  generatedCaption?: string;
+  /** Language the caption was generated in. */
+  lang?: Lang;
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
   writtenAt?: string;
@@ -54,6 +58,18 @@ export type PhotoDto = {
   error?: string;
   draft: DraftDto | null;
 };
+
+/** A caption the user rewrote: Claude's version and theirs. Used as a voice example in later prompts. */
+export type StyleExample = {
+  photoId: string;
+  original: string;
+  edited: string;
+  tones: Tone[];
+  lang: Lang;
+  savedAt: string;
+};
+
+export type ExamplesResponse = { count: number };
 
 export type ConfigResponse = { model: string; hasApiKey: boolean };
 

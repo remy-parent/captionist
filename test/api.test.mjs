@@ -371,4 +371,99 @@ describe("draft → review → commit workflow", () => {
       assert.equal(events[0].message, "the model declined to caption this photo (refusal: cyber)");
     });
   });
+
+  describe("style examples (learning from rewrites)", () => {
+    const examplesFile = () => path.join(tmp, "style-examples.json");
+    const saved = () => JSON.parse(fs.readFileSync(examplesFile(), "utf8"));
+    const gen = async (p, lang = "fr", tones = ["funny"]) => {
+      const events = await generate({ ids: [p.id], globalContext: "", includeMeta: false, style: "short", lang, tones, perPhoto: {} });
+      assert.equal(events[0].type, "draft");
+      return events[0].draft;
+    };
+    const edit = (p, caption) => postJson("/api/draft", { id: p.id, caption });
+
+    it("starts from a clean slate when cleared", async () => {
+      assert.deepEqual(await postJson("/api/examples/clear", {}), { count: 0 });
+      assert.deepEqual(await getJson("/api/examples"), { count: 0 });
+      assert.deepEqual(saved(), []);
+    });
+
+    it("stores a real rewrite with Claude's caption, the user's version and the tones", async () => {
+      const [p1] = photos;
+      const draft = await gen(p1, "fr", ["tender"]);
+      assert.equal(draft.generatedCaption, draft.caption);
+      const res = await edit(p1, "Hum, du chocolat pour moi 🍫");
+      assert.equal(res.examples, 1);
+      const [ex] = saved();
+      assert.deepEqual(
+        { photoId: ex.photoId, original: ex.original, edited: ex.edited, tones: ex.tones, lang: ex.lang },
+        { photoId: p1.id, original: draft.caption, edited: "Hum, du chocolat pour moi 🍫", tones: ["tender"], lang: "fr" },
+      );
+    });
+
+    it("ignores edits that only change spaces, punctuation or case", async () => {
+      const [, p2] = photos;
+      const draft = await gen(p2);
+      const res = await edit(p2, `  ${draft.caption.replace(/\.$/, " !").toUpperCase()}  `);
+      assert.equal(res.examples, 1, "still only the previous example");
+    });
+
+    it("updates the example on a second edit and removes it when going back to Claude's text", async () => {
+      const [p1] = photos;
+      const original = saved()[0].original;
+      assert.equal((await edit(p1, "Deuxième version, encore mieux")).examples, 1);
+      assert.equal(saved()[0].edited, "Deuxième version, encore mieux");
+      assert.equal((await edit(p1, original)).examples, 0);
+      assert.deepEqual(saved(), []);
+    });
+
+    it("keeps only the 10 most recent examples", async () => {
+      const [p1] = photos;
+      for (let i = 1; i <= 11; i++) {
+        await gen(p1);
+        await edit(p1, `Ma version numéro ${i}`);
+      }
+      const list = saved();
+      assert.equal(list.length, 10);
+      assert.equal(list[0].edited, "Ma version numéro 2");
+      assert.equal(list.at(-1).edited, "Ma version numéro 11");
+      assert.deepEqual(await getJson("/api/examples"), { count: 10 });
+    });
+
+    it("sends at most 5 same-language examples, those sharing the photo's tones first", async () => {
+      const [p1, p2] = photos;
+      await postJson("/api/examples/clear", {});
+      await gen(p1, "fr", ["tender"]);
+      await edit(p1, "Version tendre à moi");
+      for (let i = 1; i <= 5; i++) {
+        await gen(p1, "fr", ["funny"]);
+        await edit(p1, `Version drôle ${i}`);
+      }
+      await gen(p1, "en", ["tender"]);
+      await edit(p1, "My English version");
+
+      await gen(p2, "fr", ["tender"]);
+      const { system } = mock.calls.at(-1);
+      assert.match(system, /^Voici des légendes que le propriétaire a réécrites\. Imite la voix de ses versions/m);
+      assert.match(system, /n'en reprends ni les prénoms, ni les lieux, ni les formules/);
+      const kept = [...system.matchAll(/^Mais ceci : (.*)$/gm)].map((m) => m[1]);
+      assert.deepEqual(kept, ["Version tendre à moi", "Version drôle 5", "Version drôle 4", "Version drôle 3", "Version drôle 2"]);
+      assert.equal([...system.matchAll(/^Pas ceci : Test caption \d+\.$/gm)].length, 5);
+      assert.ok(!system.includes("My English version"), "other-language examples are left out");
+      assert.ok(system.indexOf("Mais ceci") < system.indexOf("Réponds uniquement avec la légende."));
+
+      await gen(p2, "en", ["funny"]);
+      const en = mock.calls.at(-1).system;
+      assert.match(en, /^Here are captions the owner rewrote\./m);
+      assert.deepEqual([...en.matchAll(/^But this: (.*)$/gm)].map((m) => m[1]), ["My English version"]);
+    });
+
+    it("forgets every example: the next prompt has no examples section", async () => {
+      const [, p2] = photos;
+      assert.deepEqual(await postJson("/api/examples/clear", {}), { count: 0 });
+      assert.deepEqual(saved(), []);
+      await gen(p2);
+      assert.ok(!mock.calls.at(-1).system.includes("Pas ceci"));
+    });
+  });
 });

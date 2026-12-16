@@ -21,6 +21,8 @@ export default function App() {
   const [busy, setBusy] = useState<Busy>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<string | null>(null);
+  /** Captions the user rewrote, sent to Claude as voice examples. */
+  const [examples, setExamples] = useState(0);
 
   // Replaces the photo list and restores the contexts of existing drafts
   const adopt = useCallback((list: PhotoDto[]) => {
@@ -35,6 +37,7 @@ export default function App() {
 
   useEffect(() => {
     api.config().then(setConfig).catch((e: unknown) => setBanner(errMsg(e)));
+    api.examples().then((r) => setExamples(r.count)).catch(() => undefined);
     // If the server already has a selection in memory (page reload), pick it up
     api.photos().then((r) => adopt(r.photos)).catch(() => undefined);
   }, [adopt]);
@@ -107,7 +110,8 @@ export default function App() {
   async function updateDraft(id: string, patch: Omit<DraftPatch, "id">) {
     patchLocal(id, patch);
     try {
-      await api.saveDraft({ id, ...patch });
+      const r = await api.saveDraft({ id, ...patch });
+      setExamples(r.examples);
     } catch (e) {
       setBanner(errMsg(e));
     }
@@ -135,6 +139,15 @@ export default function App() {
 
   function approveAll() {
     for (const p of photos) if (p.draft?.status === "draft") void updateDraft(p.id, { status: "approved" });
+  }
+
+  async function forgetExamples() {
+    if (!window.confirm(`Forget the ${examples} caption${examples !== 1 ? "s" : ""} you rewrote? Claude will stop imitating them.`)) return;
+    try {
+      setExamples((await api.clearExamples()).count);
+    } catch (e) {
+      setBanner(errMsg(e));
+    }
   }
 
   async function commit() {
@@ -205,6 +218,8 @@ export default function App() {
           loading={busy === "load"}
           noKey={config ? !config.hasApiKey : false}
           eligible={eligibleIds.length}
+          examples={examples}
+          onForgetExamples={() => void forgetExamples()}
           onLoad={() => void loadSelection()}
           onGenerate={startReview}
         />

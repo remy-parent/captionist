@@ -7,6 +7,7 @@ import { mapPool } from "../../core/pool.js";
 import { normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
+import { examplesFor } from "../examples.js";
 import { currentSession } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
 
@@ -43,6 +44,7 @@ generateRoutes.post("/generate", async (c) => {
           lang: req.lang,
           style: req.style,
           tones,
+          examples: examplesFor(req.lang, tones),
           globalContext: req.globalContext,
           photoContext,
           date: req.includeMeta ? p.date : null,
@@ -50,7 +52,7 @@ generateRoutes.post("/generate", async (c) => {
           previous: feedback && existing ? existing.caption : undefined,
           feedback,
         });
-        const draft = await patchDraft(p.id, { caption, status: "draft", photoContext, tones });
+        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones });
         await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
       } catch (err) {
         await stream.writeSSE({ event: "error", data: JSON.stringify({ type: "error", id: p.id, message: errMsg(err) }) });

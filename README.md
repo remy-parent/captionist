@@ -22,6 +22,7 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
 - **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic, Obvious. Obvious states the obvious with total seriousness ("A cake. On a table. For me.") and is always one short line; blended with other tones, it keeps its literal structure and takes a hint of them. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
+- **Learns from your rewrites.** When you rewrite a caption on the review screen (more than spaces, punctuation or case), Claude's version and yours are saved as a style example. The 10 most recent are kept in `~/.captionist/style-examples.json`; up to 5 in the same language, those sharing the photo's tones first, are sent with each generation as "not this / but this", so Claude imitates your voice without copying the content. "Forget my examples" on the first screen deletes them. They are sent to the Claude API with your other prompts, so they may include names you typed.
 - **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
 - **Resumable.** Drafts persist in `~/.captionist/drafts.json`, so closing the tab loses nothing.
 - **Two styles, two languages.** Short (~15 words) or rich (2–3 sentences); French or English captions.
@@ -75,7 +76,7 @@ npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to
 | `ANTHROPIC_API_KEY` | – | Required for generation |
 | `PORT` | `4173` | Local server port |
 | `CAPTIONIST_MODEL` | `claude-haiku-5-5` | Model used by the UI |
-| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored |
+| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored (style examples go in `style-examples.json` in the same folder) |
 | `CAPTIONIST_NO_OPEN` | – | Don't open the browser on start |
 | `CAPTIONIST_DEV` | – | Also allow the Vite dev origin (see Development) |
 
@@ -96,9 +97,10 @@ TypeScript end to end. A small Node server orchestrates three things: Photos (th
 | `src/server/config.ts` | Port, host, dev mode, model, limits, concurrency, `web/dist` location |
 | `src/server/security.ts` | Host / Origin / JSON-only guard on `/api/*` (CSRF and DNS rebinding) |
 | `src/server/session.ts` | In-memory session: the loaded Photos selection and its prepared images |
-| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo) |
+| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `examples.ts` (count, clear) |
 | `src/server/drafts-service.ts` | `commitApproved` / `undoWritten`: the only code that writes captions to Photos |
 | `src/server/store.ts` | Draft store persisted to `~/.captionist/drafts.json` |
+| `src/server/examples.ts` | Style examples (rewritten captions) persisted to `~/.captionist/style-examples.json`, and their selection for a prompt |
 | `src/shared/` | Code shared by server and front end, with no Node imports: DTO types, `errMsg` |
 | `src/cli/describe.ts` | Headless CLI |
 | `web/` | React 19 + Vite front end (3 screens: selection and context, review, done) |

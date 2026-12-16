@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import type { DraftDto } from "../shared/types.js";
 
 const FILE = process.env.CAPTIONIST_DRAFTS ?? join(homedir(), ".captionist", "drafts.json");
+/** The app's local data folder (~/.captionist by default): other local files live next to the drafts. */
+export const DATA_DIR = dirname(FILE);
 
 let drafts: Record<string, DraftDto> = {};
 let queue: Promise<void> = Promise.resolve();

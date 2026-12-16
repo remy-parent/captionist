@@ -15,6 +15,9 @@ type Props = {
   noKey: boolean;
   /** Photos for which "Generate" will create a draft (excluding those already approved or written). */
   eligible: number;
+  /** Number of saved style examples (captions the user rewrote). */
+  examples: number;
+  onForgetExamples: () => void;
   onLoad: () => void;
   onGenerate: () => void;
 };
@@ -119,6 +122,15 @@ export function Select(p: Props) {
           {settings.tones.includes("obvious") && settings.style === "rich" ? (
             <span className="muted small">Obvious is always one line, even with the Rich style.</span>
           ) : null}
+        </div>
+
+        <div className="field">
+          <span className="muted small">
+            Your rewrites teach Claude your voice: {p.examples} style example{p.examples !== 1 ? "s" : ""} saved.
+          </span>
+          <button type="button" className="btn" disabled={p.examples === 0} onClick={p.onForgetExamples}>
+            Forget my examples ({p.examples})
+          </button>
         </div>
 
         <hr />

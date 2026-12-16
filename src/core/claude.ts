@@ -50,7 +50,26 @@ function toneLine(lang: Lang, used: Tone[]): string {
   return used.length === 1 ? `Ton : ${parts[0]}.` : `Mélange ces tons dans une seule légende : ${parts.join(" ; ")}.`;
 }
 
-export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_TONES): string {
+export type VoiceExample = { original: string; edited: string };
+
+/** The user's rewrites, as "not this / but this" pairs (empty string when there are none). */
+function examplesSection(lang: Lang, examples: VoiceExample[]): string {
+  if (examples.length === 0) return "";
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  const pairs = examples.map((e) =>
+    lang === "en" ? `Not this: ${flat(e.original)}\nBut this: ${flat(e.edited)}` : `Pas ceci : ${flat(e.original)}\nMais ceci : ${flat(e.edited)}`,
+  );
+  const intro =
+    lang === "en"
+      ? "Here are captions the owner rewrote. Imitate the voice of their versions (vocabulary, punctuation, kind of humour) without reusing their content: " +
+        "they are about other photos, so don't reuse their names, places or phrasing. The length stays as requested above."
+      : "Voici des légendes que le propriétaire a réécrites. Imite la voix de ses versions (vocabulaire, ponctuation, façon de plaisanter), sans en reprendre le contenu : " +
+        "elles parlent d'autres photos, n'en reprends ni les prénoms, ni les lieux, ni les formules. La longueur reste celle demandée plus haut.";
+  return [intro, ...pairs].join("\n");
+}
+
+export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_TONES, examples: VoiceExample[] = []): string {
+  const voice = examplesSection(lang, examples);
   const used = usedTones(tones);
   const obvious = used.includes("obvious");
   const short = effectiveStyle(style, used) === "short";
@@ -69,8 +88,11 @@ export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_T
       "No hashtags, at most one emoji, no quotation marks.",
       "Never invent a name or a place: only use those given in the context, or text clearly legible in the photo. " +
         "Never use GPS coordinates to name a place. Humour stays kind: never make fun of the people in the photo.",
+      voice,
       "Reply with the caption only.",
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
   return [
     "Tu écris la légende d'une photo comme son propriétaire la commenterait en la publiant sur un réseau social. " +
@@ -87,8 +109,11 @@ export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_T
     "Pas de hashtags, au maximum un emoji, pas de guillemets.",
     "N'invente jamais de prénom ni de lieu : n'utilise que ceux du contexte, ou un texte clairement lisible sur la photo. " +
       "Les coordonnées GPS ne servent jamais à nommer un lieu. L'humour reste bienveillant : ne te moque jamais des personnes présentes sur la photo.",
+    voice,
     "Réponds uniquement avec la légende.",
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export type DescribeInput = {
@@ -97,6 +122,8 @@ export type DescribeInput = {
   style: Style;
   /** At least one; defaults to funny. */
   tones?: Tone[];
+  /** The user's earlier rewrites, best matches first. */
+  examples?: VoiceExample[];
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
@@ -208,7 +235,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
     const response = await client.messages.create({
       model,
       max_tokens: MAX_TOKENS,
-      system: systemPrompt(input.lang, input.style, input.tones),
+      system: systemPrompt(input.lang, input.style, input.tones, input.examples),
       output_config: { format: CAPTION_FORMAT },
       messages: [
         {

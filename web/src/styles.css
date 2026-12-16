@@ -104,6 +104,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; 
 }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label, .label { font-weight: 600; }
+.field > .btn { align-self: flex-start; }
 .label { margin-bottom: 6px; }
 textarea {
   width: 100%; padding: 10px 12px; border: 1px solid var(--ctl); border-radius: 10px;

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { DraftDto, DraftPatch } from "../../shared/types.js";
 import { commitApproved, undoWritten } from "../drafts-service.js";
+import { countExamples, recordEdit } from "../examples.js";
 import { currentSession } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
 
@@ -17,7 +18,10 @@ draftRoutes.post("/draft", async (c) => {
   if (body.status === "draft" || body.status === "approved" || body.status === "skipped") patch.status = body.status;
   // Text edited after writing: it will have to be written to Photos again
   if (patch.caption !== undefined && current.status === "written" && patch.status === undefined) patch.status = "approved";
-  return c.json({ draft: await patchDraft(body.id, patch) });
+  const draft = await patchDraft(body.id, patch);
+  // A real rewrite of Claude's caption becomes a style example for later generations
+  if (patch.caption !== undefined) await recordEdit(body.id, draft);
+  return c.json({ draft, examples: countExamples() });
 });
 
 // Write to Photos: approved drafts only.
