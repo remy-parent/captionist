@@ -56,6 +56,8 @@ export type DraftDto = {
   tones?: Tone[];
   /** Whether the caption was asked to end with one emoji (missing in older drafts = off). */
   emoji?: boolean;
+  /** Whether the caption may mention the people in the photo (missing = no). */
+  names?: boolean;
   /** Claude's caption as generated, without the lines, before any edit by the user (used to learn from rewrites). */
   generatedCaption?: string;
   /** Language the caption was generated in. */
@@ -160,6 +162,10 @@ export type GenerateRequest = {
   perPhotoTones?: Record<string, Tone[]>;
   /** Emoji choice for one photo, made on the review screen (key = photo id). Wins over the general one. */
   perPhotoEmoji?: Record<string, boolean>;
+  /** Whether the caption may mention people (key = photo id). Default: the choice in the draft, else no. */
+  perPhotoNames?: Record<string, boolean>;
+  /** Photos that already have a draft: rewrite the caption and keep the lines under it. */
+  onlyCaption?: boolean;
   /** Names of the people in each photo, as edited by the user (key = photo id). Default: names from Photos. */
   perPhotoPeople?: Record<string, string[]>;
   /** User feedback for regeneration (key = photo id). */

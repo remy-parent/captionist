@@ -146,12 +146,14 @@ function placeRule(lang: Lang): string {
 }
 
 /** Rule added when the message lists the people in the photo. */
-function peopleRule(lang: Lang): string {
+function peopleRule(lang: Lang, mention: boolean): string {
   return lang === "en"
     ? "The people in the photo are listed in the message, from Photos and from the owner. Only use these names: never guess others, " +
-        'and never identify anyone from their face. When a person has a relation to the owner, use it rather than the name when it fits ("my sister"), in the language of the caption.'
+        'and never identify anyone from their face.' +
+        (mention ? ' When a person has a relation to the owner, use it rather than the name when it fits ("my sister"), in the language of the caption.' : "")
     : "Les personnes présentes sont indiquées dans le message, d'après Photos et le propriétaire. N'utilise que ces prénoms : n'en devine jamais d'autres, " +
-        "et n'identifie jamais quelqu'un d'après son visage. Quand une personne a un lien avec le propriétaire, utilise-le plutôt que le prénom si c'est naturel (« ma sœur »), dans la langue de la légende.";
+        "et n'identifie jamais quelqu'un d'après son visage." +
+        (mention ? " Quand une personne a un lien avec le propriétaire, utilise-le plutôt que le prénom si c'est naturel (« ma sœur »), dans la langue de la légende." : "");
 }
 
 /** Who "I" is: in the photo only if the owner is listed, otherwise behind the camera. After the examples, whose "me" must not win. */
@@ -179,6 +181,41 @@ function ownerRule(lang: Lang, people: PersonInPhoto[], withExamples: boolean): 
   );
 }
 
+/** Whether the caption may mention the people in the photo. After the context and the examples, which may mention some. */
+function namesRule(lang: Lang, names: boolean): string {
+  if (lang === "en") {
+    return names
+      ? "You may mention the people listed and name them, if it is natural: weave the names into the sentence. Never open with a list of who is there (\"Name, name and name. In front of…\"), and don't force every name in."
+      : "The caption must not mention that there are people in the photo. This comes before the tone, the context and the rewritten captions. " +
+          "No name, no relation (\"my sister\"), no pronoun for them (\"she\", \"they\"), no group or number (\"the whole gang\", \"the three of us\"), nothing about their face, clothes, pose or what they do. " +
+          "The same goes for the owner: no \"me\" in the picture. \"I\" or \"we\" may only be the voice reacting to the place or the moment. " +
+          "Write about the rest: the place, the objects, the food, the animals, the light, the mood. If people fill the photo, write about the setting or the moment.";
+  }
+  return names
+    ? "Tu peux parler des personnes indiquées et les nommer, si c'est naturel : glisse les prénoms dans la phrase. Ne commence jamais par la liste des présents (« Prénom, prénom et prénom. Devant… »), et ne force pas tous les prénoms."
+    : "La légende ne doit pas dire qu'il y a des personnes sur la photo. Cette règle passe avant le ton, le contexte et les légendes réécrites. " +
+        "Aucun prénom, aucun lien (« ma sœur »), aucun pronom pour elles (« elle », « ils »), aucun groupe ni nombre (« toute la bande », « à trois »), rien sur leur visage, leurs vêtements, leur pose ou ce qu'elles font. " +
+        "C'est pareil pour le propriétaire : pas de « moi » sur l'image. « Je » ou « on » peut seulement être la voix qui réagit au lieu ou au moment. " +
+        "Parle du reste : le lieu, les objets, le plat, les animaux, la lumière, l'ambiance. Si des personnes remplissent la photo, parle du décor ou du moment.";
+}
+
+/**
+ * The first name or relation of these people found in the caption, if any: a safety net, the rest is up to the prompt.
+ * A name that is also in the place (Florence) doesn't count.
+ */
+function mentionedIn(caption: string, people: PersonInPhoto[], place = ""): string | undefined {
+  const find = (text: string, words: string) =>
+    [...text.normalize("NFC").matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "giu"))].map(([found]) => found);
+  // "Rose" is a name, "rose" a colour
+  const hasName = (text: string, name: string) => find(text, name).some((found) => found[0] !== found[0]?.toLowerCase());
+  for (const p of people) {
+    const name = [p.name, p.name.split(" ")[0] ?? ""].map((n) => n.normalize("NFC")).find((n) => n.length > 1 && hasName(caption, n) && !hasName(place, n));
+    if (name) return name;
+    if (p.relation && find(caption, p.relation.normalize("NFC")).length > 0) return p.relation;
+  }
+  return undefined;
+}
+
 export function systemPrompt(
   lang: Lang,
   style: Style,
@@ -189,10 +226,13 @@ export function systemPrompt(
   emoji = false,
   withDetails = false,
   withPlaceName = false,
+  names?: boolean,
 ): string {
   const voice = examplesSection(lang, examples);
-  const ownerInPhoto = people.some((p) => p.me);
-  const given = [people.length > 0 ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
+  const mention = names !== false;
+  // Left out of the caption like everyone else when people aren't mentioned
+  const ownerInPhoto = mention && people.some((p) => p.me);
+  const given = [people.length > 0 ? peopleRule(lang, mention) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
   const used = usedTones(tones);
   const obvious = used.includes("obvious");
   const short = effectiveStyle(style, used) === "short";
@@ -213,7 +253,8 @@ export function systemPrompt(
         "Never use GPS coordinates to name a place. Humour stays kind: never make fun of the people in the photo.",
       given,
       voice,
-      ownerRule(lang, people, examples.length > 0),
+      mention ? ownerRule(lang, people, examples.length > 0) : "",
+      names === undefined ? "" : namesRule(lang, names),
       emojiRule(lang, emoji, examples.length > 0),
       withDetails ? detailsRule(lang, withPlaceName) : "Reply with the caption only.",
     ]
@@ -237,7 +278,8 @@ export function systemPrompt(
       "Les coordonnées GPS ne servent jamais à nommer un lieu. L'humour reste bienveillant : ne te moque jamais des personnes présentes sur la photo.",
     given,
     voice,
-    ownerRule(lang, people, examples.length > 0),
+    mention ? ownerRule(lang, people, examples.length > 0) : "",
+    names === undefined ? "" : namesRule(lang, names),
     emojiRule(lang, emoji, examples.length > 0),
     withDetails ? detailsRule(lang, withPlaceName) : "Réponds uniquement avec la légende.",
   ]
@@ -262,6 +304,8 @@ export type DescribeInput = {
   examples?: VoiceExample[];
   /** People in the photo (from Photos, edited by the owner), with their relation to the owner. */
   people?: PersonInPhoto[];
+  /** Whether the caption may mention the people in the photo: false = not at all, true = names inside the sentence. Missing = no rule. */
+  names?: boolean;
   /** Place name: found from GPS (approximate), or given by the owner. */
   place?: { name: string; road?: string; source: "photos" | "gps" | "owner" } | null;
   globalContext?: string;
@@ -548,7 +592,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
   const emoji = input.emoji ?? false;
   const withPlaceName = Boolean(input.withDetails && input.place?.source === "photos");
   let problem = "";
-  // One retry when the caption isn't a single clean line, or lacks its emoji (the model's output varies between calls)
+  // One retry when the caption isn't a single clean line, lacks its emoji or mentions someone it shouldn't (the model's output varies between calls)
   for (let attempt = 1; attempt <= 2; attempt++) {
     const system = systemPrompt(
       input.lang,
@@ -560,13 +604,17 @@ export async function describeImage(client: Anthropic, model: string, input: Des
       emoji,
       input.withDetails,
       withPlaceName,
+      input.names,
     );
     const format = withPlaceName ? PLACE_NAME_FORMAT : input.withDetails ? DETAILS_FORMAT : CAPTION_FORMAT;
     const text = await ask(client, model, system, format, input.imageBase64, userText(input), "caption");
     const raw = parseObject(text);
     const caption = captionOf(raw, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)), emoji);
-    if (caption && (!emoji || splitEmoji(caption).emoji.length === 1)) return { caption, details: cleanDetails(raw, input.lang) };
-    problem = caption ? "the caption had no emoji" : "the caption was not a single short line";
+    const mentioned = caption && input.names === false ? mentionedIn(caption, input.people ?? [], input.place?.name) : undefined;
+    if (!caption) problem = "the caption was not a single short line";
+    else if (mentioned) problem = `the caption mentioned someone (${mentioned})`;
+    else if (emoji && splitEmoji(caption).emoji.length !== 1) problem = "the caption had no emoji";
+    else return { caption, details: cleanDetails(raw, input.lang) };
   }
   throw new Error(`${problem}, even after a retry`);
 }

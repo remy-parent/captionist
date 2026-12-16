@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { describeImage, type PersonInPhoto } from "../../core/claude.js";
 import { mapPool } from "../../core/pool.js";
-import { captionOnly, composeText, withCity } from "../../shared/lines.js";
+import { captionOnly, composeText, replaceCaption, withCity } from "../../shared/lines.js";
 import { normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
@@ -58,11 +58,15 @@ generateRoutes.post("/generate", async (c) => {
         const photoContext = req.perPhoto?.[p.id];
         const tones = tonesFor(p.id);
         const emoji = emojiFor(p.id);
+        const names = req.perPhotoNames?.[p.id] ?? existing?.names ?? false;
+        const onlyCaption = req.onlyCaption === true && existing !== undefined && existing !== null;
+        // The lines that stay are in the draft's language
+        const lang = (onlyCaption && existing.lang) || req.lang;
         // Names edited by the user if sent, otherwise those Photos has
         const people = req.perPhotoPeople && p.id in req.perPhotoPeople ? normalizeNames(req.perPhotoPeople[p.id]) : p.people;
         // The place: typed by the user in the 📍 line wins; else Photos' or GPS, only if metadata is on
         const ownerPlace = existing?.placeSource === "owner" ? existing.place : undefined;
-        const found = !ownerPlace && req.includeMeta ? await findPlace(p, req.lang) : null;
+        const found = !ownerPlace && req.includeMeta ? await findPlace(p, lang) : null;
         // The photo's city completes it, only if metadata is on
         const ownerCity = ownerPlace && req.includeMeta ? existing?.city : undefined;
         const place = ownerPlace
@@ -72,13 +76,14 @@ generateRoutes.post("/generate", async (c) => {
             : null;
         const { caption, details } = await describeImage(client, MODEL, {
           imageBase64: (await readFile(p.fullPath as string)).toString("base64"),
-          lang: req.lang,
+          lang,
           style: req.style,
           tones,
           emoji,
-          withDetails: true,
-          examples: examplesFor(req.lang, tones),
+          withDetails: !onlyCaption,
+          examples: examplesFor(lang, tones),
           people: withRelations(people),
+          names,
           place,
           globalContext: req.globalContext,
           photoContext,
@@ -87,8 +92,25 @@ generateRoutes.post("/generate", async (c) => {
           previous: feedback && existing ? captionOnly(existing.caption, existing.lines) : undefined,
           feedback,
         });
+        if (onlyCaption) {
+          // The lines as they are now
+          const current = getDraft(p.id) ?? existing;
+          const draft = await patchDraft(p.id, {
+            caption: replaceCaption(current.caption, current.lines ?? [], caption),
+            generatedCaption: caption,
+            lang,
+            status: "draft",
+            photoContext,
+            tones,
+            emoji,
+            names,
+            people,
+          });
+          await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
+          return;
+        }
         const lines = await buildLines(details, {
-          lang: req.lang,
+          lang,
           ownerLine: ownerPlace ? existing?.lines?.find((l) => l.kind === "place") : undefined,
           ownerPlace,
           city: ownerCity,
@@ -99,11 +121,12 @@ generateRoutes.post("/generate", async (c) => {
           caption: composeText(caption, lines),
           lines,
           generatedCaption: caption,
-          lang: req.lang,
+          lang,
           status: "draft",
           photoContext,
           tones,
           emoji,
+          names,
           people,
           place: ownerPlace ?? found?.name ?? "",
           city: ownerPlace ? existing?.city : found?.city || details.landmarkCity || undefined,

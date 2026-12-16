@@ -28,6 +28,8 @@ type Props = {
   generalEmoji: boolean;
   /** New emoji choice for one photo: regenerates its caption. */
   onEmoji: (id: string, emoji: boolean) => void;
+  /** Whether one photo's caption may mention people: rewrites the caption, keeps its lines. */
+  onNames: (id: string, names: boolean) => void;
   knownPeople: string[];
   peopleOf: (photo: PhotoDto) => string[];
   /** Edits the names of one photo; used at its next (re)generation. */
@@ -80,6 +82,7 @@ export function Review(p: Props) {
           onTones={p.onTones}
           generalEmoji={p.generalEmoji}
           onEmoji={p.onEmoji}
+          onNames={p.onNames}
           knownPeople={p.knownPeople}
           people={p.peopleOf(photo)}
           onPeople={p.onPeople}
@@ -104,6 +107,7 @@ type RowProps = {
   onTones: (id: string, tones: Tone[]) => void;
   generalEmoji: boolean;
   onEmoji: (id: string, emoji: boolean) => void;
+  onNames: (id: string, names: boolean) => void;
   knownPeople: string[];
   people: string[];
   onPeople: (id: string, names: string[]) => void;
@@ -124,6 +128,7 @@ function Row({
   onTones,
   generalEmoji,
   onEmoji,
+  onNames,
   knownPeople,
   people,
   onPeople,
@@ -238,10 +243,20 @@ function Row({
           </div>
         )}
 
-        {draft?.lines?.length ? (
+        {/* The caption stays as it was when a regeneration fails */}
+        {draft && error && !generating ? <span className="error">{error}</span> : null}
+
+        {draft ? (
           <fieldset className="lines" disabled={locked}>
             <legend className="muted small">Lines in the caption: check to add, uncheck to remove, click a name to edit it</legend>
-            {draft.lines.map((line, i) => (
+            <div className="line">
+              <label className="check">
+                <input type="checkbox" checked={draft.names ?? false} onChange={(e) => onNames(photo.id, e.target.checked)} />
+                People
+              </label>
+              <span className="muted small">Mention who is in the photo. Rewrites the caption only.</span>
+            </div>
+            {(draft.lines ?? []).map((line, i) => (
               <div key={i} className="line">
                 <label className="check">
                   <input

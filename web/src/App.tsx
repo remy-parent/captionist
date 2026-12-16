@@ -122,6 +122,7 @@ export default function App() {
 
   /**
    * `perPhotoTones` and `perPhotoEmoji` set the tones and emoji of some photos; the others use the general ones.
+   * `perPhotoNames`: whether the caption may mention people (default: the draft's choice). `onlyCaption` keeps the lines.
    * From the review screen, `keepChoices` keeps each photo's current tones and emoji (those of its draft).
    */
   async function generate(
@@ -130,6 +131,8 @@ export default function App() {
       feedback?: Record<string, string>;
       perPhotoTones?: Record<string, Tone[]>;
       perPhotoEmoji?: Record<string, boolean>;
+      perPhotoNames?: Record<string, boolean>;
+      onlyCaption?: boolean;
       keepChoices?: boolean;
     } = {},
   ) {
@@ -157,7 +160,7 @@ export default function App() {
       for (const p of photos) if (ids.includes(p.id)) people[p.id] = peopleOf(p);
       await saving.current;
       await api.generate(
-        { ids, ...settings, perPhoto, perPhotoTones, perPhotoEmoji, perPhotoPeople: people, feedback: opts.feedback },
+        { ids, ...settings, perPhoto, perPhotoTones, perPhotoEmoji, perPhotoNames: opts.perPhotoNames, onlyCaption: opts.onlyCaption, perPhotoPeople: people, feedback: opts.feedback },
         (event) => {
           if (event.type === "draft") {
             setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
@@ -388,6 +391,7 @@ export default function App() {
           }
           onTones={(id, tones) => void generate([id], { perPhotoTones: { [id]: tones }, keepChoices: true })}
           onEmoji={(id, emoji) => void generate([id], { perPhotoEmoji: { [id]: emoji }, keepChoices: true })}
+          onNames={(id, names) => void generate([id], { perPhotoNames: { [id]: names }, onlyCaption: true, keepChoices: true })}
           onApproveAll={approveAll}
           onCommit={() => void commit()}
         />

@@ -60,15 +60,18 @@ function matchRows(rows: string[], lines: InfoLine[]): (number | undefined)[] {
   return found;
 }
 
-/** The text without its lines: what Claude learns from and rewrites. */
-export function captionOnly(text: string, lines: InfoLine[] = []): string {
+/** The rows of the text that are lines (`true`), or the caption and the user's own text (`false`). */
+function rowsOf(text: string, lines: InfoLine[], areLines: boolean): string[] {
   const rows = text.split("\n");
   const found = matchRows(rows, lines);
-  return rows
-    .filter((row, r) => found[r] === undefined && !(r > 0 && BUILT_IN.some((e) => afterEmoji(row, e) !== null)))
-    .join("\n")
-    .trim();
+  return rows.filter((row, r) => (found[r] !== undefined || (r > 0 && BUILT_IN.some((e) => afterEmoji(row, e) !== null))) === areLines);
 }
+
+/** The text without its lines: what Claude learns from and rewrites. */
+export const captionOnly = (text: string, lines: InfoLine[] = []): string => rowsOf(text, lines, false).join("\n").trim();
+
+/** Another caption above the same lines, as they are in the text. */
+export const replaceCaption = (text: string, lines: InfoLine[], caption: string): string => [caption, ...rowsOf(text, lines, true)].join("\n");
 
 export type TextAndLines = { text: string; lines: InfoLine[] };
 

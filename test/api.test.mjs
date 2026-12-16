@@ -768,7 +768,7 @@ describe("draft → review → commit workflow", () => {
 
     it("\"moi\" only when the owner is in the People list; otherwise they are behind the camera", async () => {
       const ask = async (names, extra = {}) => {
-        await genOne("P1/L0/001", { tones: ["obvious"], perPhotoPeople: { "P1/L0/001": names }, ...extra });
+        await genOne("P1/L0/001", { tones: ["obvious"], perPhotoPeople: { "P1/L0/001": names }, perPhotoNames: { "P1/L0/001": true }, ...extra });
         return mock.calls.at(-1);
       };
       const FIRST_PERSON = /à la première personne \(je, on, moi\)/;
@@ -815,7 +815,7 @@ describe("draft → review → commit workflow", () => {
       const { profile } = await getJson("/api/profile");
       await putProfile({ ...profile, me: "" });
       try {
-        await genOne("P1/L0/001", { perPhotoPeople: { "P1/L0/001": ["Remy"] } });
+        await genOne("P1/L0/001", { perPhotoPeople: { "P1/L0/001": ["Remy"] }, perPhotoNames: { "P1/L0/001": true } });
         const { text, system } = mock.calls.at(-1);
         assert.match(text, /^Personnes sur la photo : Remy$/m);
         assert.match(system, /Le propriétaire n'est pas sur la photo/);
@@ -866,6 +866,96 @@ describe("draft → review → commit workflow", () => {
         fs.rmSync(db);
         fs.renameSync(`${db}.away`, db);
       }
+    });
+  });
+
+  describe("people in the caption", () => {
+    const P1 = "N1/L0/001"; // its own photo: the choice stays in the draft
+    let saved;
+    const gen = async (captions, extra = {}) => {
+      mock.queue.push(...captions.map((c) => reply(JSON.stringify(typeof c === "string" ? { caption: c } : c))));
+      const before = mock.calls.length;
+      const events = await generate({
+        ids: [P1], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {},
+        perPhotoPeople: { [P1]: ["Remy", "Julie", "Gilles Dupont"] }, ...extra,
+      });
+      assert.equal(mock.queue.length, 0, "every scripted answer is used");
+      return { ...events[0], calls: mock.calls.length - before, sent: mock.calls.at(-1) };
+    };
+    const NEVER = /^La légende ne doit pas dire qu'il y a des personnes sur la photo\. Cette règle passe avant le ton, le contexte et les légendes réécrites\./m;
+    const MAY = /^Tu peux parler des personnes indiquées et les nommer, si c'est naturel : glisse les prénoms dans la phrase\. Ne commence jamais par la liste des présents/m;
+
+    before(async () => {
+      ({ profile: saved } = await getJson("/api/profile"));
+      await fetch(base + "/api/profile", { ...post({ ...saved, me: "Remy", relations: [{ name: "Julie", label: "ma sœur" }] }), method: "PUT" });
+      fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([{ id: P1, filename: "N1.HEIC", description: null, date: null, location: null }]));
+      await postJson("/api/selection", {});
+    });
+    after(async () => {
+      fs.rmSync(path.join(tmp, "selection.json"), { force: true });
+      await fetch(base + "/api/profile", { ...post(saved), method: "PUT" });
+      await postJson("/api/selection", {});
+    });
+
+    it("unchecked by default: names are sent as context, with the rule not to mention anyone", async () => {
+      // Nothing in the prompt may invite Claude to write about the people, or about the owner as one of them
+      const INVITES = /utilise-le plutôt que le prénom|par leur prénom|parle donc d'elles|Moi, avec|première personne/;
+      for (const names of [["Remy", "Julie", "Gilles Dupont"], ["Julie"], []]) {
+        const { draft, sent, calls } = await gen(["Une licorne, bien visible"], { perPhotoPeople: { [P1]: names }, tones: ["obvious"] });
+        assert.deepEqual([draft.names, calls], [false, 1]);
+        assert.match(sent.system, NEVER);
+        assert.match(sent.system, /aucun lien \(« ma sœur »\), aucun pronom .* aucun groupe ni nombre .* pas de « moi » sur l'image/);
+        assert.doesNotMatch(sent.system, MAY);
+        assert.doesNotMatch(sent.system, INVITES);
+      }
+      const { sent } = await gen(["Une licorne"]);
+      assert.match(sent.text, /^Personnes sur la photo : Remy \(c'est le propriétaire : « moi »\), Julie \(« ma sœur » pour le propriétaire\), Gilles Dupont$/m);
+      const en = (await gen(["A unicorn"], { lang: "en", tones: ["obvious"] })).sent.system;
+      assert.match(en, /^The caption must not mention that there are people in the photo\..*no "me" in the picture/m);
+      assert.doesNotMatch(en, /rather than the name|by name or relation|Me, in sunglasses|first person/);
+    });
+
+    it("unchecked: a caption with a listed name or relation is asked for again, then refused", async () => {
+      const ok = await gen(["Remy, Julie et Gilles. Devant la mer.", "La mer, rien que la mer"]);
+      assert.deepEqual([ok.calls, ok.draft.caption], [2, "La mer, rien que la mer"]);
+      const ko = await gen(["GILLES, encore", "Ma sœur devant la mer"]);
+      assert.deepEqual([ko.calls, ko.type, ko.message], [2, "error", "the caption mentioned someone (ma sœur), even after a retry"]);
+      assert.equal(draftOf((await getJson("/api/photos")).photos, P1).caption, "La mer, rien que la mer", "the earlier caption stays");
+    });
+
+    it("unchecked: ordinary words and longer names are not mistaken for a name", async () => {
+      const rose = await gen(["Un ciel rose sur Juliette-les-Bains"], { perPhotoPeople: { [P1]: ["Rose", "Juli"] } });
+      assert.equal(rose.calls, 1);
+    });
+
+    it("checked: names may be woven into the sentence, and the choice is stored", async () => {
+      const { draft, sent, calls } = await gen(["Quand Julie et Gilles choisissent la plage"], { perPhotoNames: { [P1]: true } });
+      assert.deepEqual([calls, draft.names, draft.caption], [1, true, "Quand Julie et Gilles choisissent la plage"]);
+      assert.match(sent.system, MAY);
+      assert.doesNotMatch(sent.system, NEVER);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[P1].names, true);
+      // Kept by later generations that don't say otherwise
+      assert.equal((await gen(["Julie a gagné"], { tones: ["tender"] })).draft.names, true);
+      assert.match((await gen(["Julie won"], { lang: "en" })).sent.system, /^You may mention the people listed and name them.*Never open with a list of who is there/m);
+    });
+
+    it("toggling rewrites the caption only: the lines, their order and their checkboxes stay", async () => {
+      const first = await gen([{ caption: "Avant", fun_fact: "Un fait.", food_name: "Socca", extras: [{ emoji: "🎬", text: "Un film" }] }], { perPhotoNames: { [P1]: false } });
+      const [, fact, recipe, extra] = first.draft.caption.split("\n");
+      // One line unchecked, the others moved and edited by the user
+      const { draft: edited } = await postJson("/api/draft", { id: P1, caption: `Avant\n${extra}\n${fact.replace("Un fait.", "Mon fait.")}`, status: "approved" });
+      const requests = wiki.requests.length;
+      const on = await gen(["Julie en vacances"], { perPhotoNames: { [P1]: true }, onlyCaption: true, lang: "en" });
+      assert.equal(on.draft.caption, "Julie en vacances\n🎬 Un film\n🧐 Mon fait.");
+      assert.deepEqual(on.draft.lines, edited.lines);
+      assert.deepEqual([on.draft.names, on.draft.status, on.draft.generatedCaption], [true, "draft", "Julie en vacances"]);
+      assert.deepEqual(Object.keys(on.sent.format.schema.properties), ["caption"], "the other fields aren't asked for");
+      assert.match(on.sent.system, MAY, "in the draft's language, like its lines");
+      assert.equal(wiki.requests.length, requests);
+      const off = await gen(["Les vacances"], { perPhotoNames: { [P1]: false }, onlyCaption: true });
+      assert.equal(off.draft.caption, "Les vacances\n🎬 Un film\n🧐 Mon fait.");
+      assert.match(off.sent.system, NEVER);
+      assert.ok(recipe.startsWith("🍽️ Socca") && !off.draft.caption.includes("Socca"), "an unchecked line stays out");
     });
   });
 
