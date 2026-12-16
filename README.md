@@ -11,7 +11,7 @@ Write captions for the photos you select in **Photos.app** (macOS) with Claude, 
 3. Edit, approve, regenerate (with feedback) or skip each draft.
 4. Write only the approved captions into Photos. Every write can be undone.
 
-Captions don't describe the picture: they react to the moment, in the first person ("Hum, du chocolat pour moi" rather than "Chocolate on a table"), with no hashtags, no emoji unless you ask for one, and no invented names or places.
+Captions don't describe the picture: they react to the moment, in the first person ("Hum, du chocolat pour moi" rather than "Chocolate on a table"), with no hashtags, one emoji at most, and no invented names or places.
 
 Captions are stored in Photos' own **Description** field, so with iCloud Photos they sync to your other devices.
 
@@ -22,7 +22,8 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Who's who (optional).** Turn on "Read names from Photos People" and Captionist reads the names Photos already has for the faces in each photo. Photos' scripting interface doesn't expose People, so this reads the library database (`Photos.sqlite`) the way [osxphotos](https://github.com/RhetTbull/osxphotos) does: read-only and "immutable" (no lock, no journal, nothing written), names only. It needs **Full Disk Access** for the app that runs Captionist (System Settings › Privacy & Security › Full Disk Access); that access is broad, so you may grant it only while you use the feature. Without it, or if a macOS update changes the database schema, names are simply not read and the app says why. Tell it once which name is you and who the others are ("Julie" = "ma sœur"): Claude then writes "moi" or "ma sœur" instead of the name when it fits. The profile is stored in `~/.captionist/profile.json`. Names are shown on each photo, where you can remove a wrong one or add one by hand; they are sent to Claude with the rule to use only these names. Names are part of the prompt sent to the Claude API.
 - **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
 - **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic, Obvious. Obvious states the obvious with total seriousness ("A cake. On a table. For me.") and is always one short line; blended with other tones, it keeps its literal structure and takes a hint of them. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
-- **Emoji.** Off by default: no emoji at all. On: every caption ends with exactly one emoji, chosen for the photo or the caption's mood. Like the tones, the choice made before generating applies to every photo; changing it on one photo regenerates its caption. It is saved with the draft.
+- **Emoji.** On by default (off in the CLI): every caption ends with exactly one emoji, chosen for the photo or the caption's mood. Off: no emoji at all. Like the tones, the choice made before generating applies to every photo; changing it on one photo regenerates its caption. It is saved with the draft.
+- **Lines under the caption (optional).** When Claude is sure, up to four lines are proposed: 📍 place and Google Maps link, 🧐 fun fact, 📜 Wikipedia page, 🍽️ dish and recipe search, plus at most two others. Claude never writes links: the server builds them, and checks that the Wikipedia page exists (caption language first, then English). Checked lines are part of the caption text on the review screen: check to add one, uncheck to remove it, or edit it there; that text is exactly what is written to Photos and copied. Place links always search by name, never by position. Without a landmark, 📍 proposes the nearest named place or the neighbourhood (a street only if it is famous), unchecked because it may be someone's home. Edit the 📍 line, or type one, to set the place yourself: its link follows, and later captions use it. ↻ proposes something else for one line, with one more call to Claude. Fun facts are not verified: read them before approving. Not available in the CLI.
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
 - **Learns from your rewrites.** When you rewrite a caption on the review screen (more than spaces, punctuation or case), Claude's version and yours are saved as a style example. The 10 most recent are kept in `~/.captionist/style-examples.json`; up to 5 in the same language, those sharing the photo's tones first, are sent with each generation as "not this / but this", so Claude imitates your voice without copying the content. "Forget my examples" on the first screen deletes them. They are sent to the Claude API with your other prompts, so they may include names you typed.
 - **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
@@ -81,6 +82,7 @@ npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to
 | `CAPTIONIST_MODEL` | `claude-haiku-5-5` | Model used by the UI |
 | `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored (style examples and the profile go in `style-examples.json` and `profile.json` in the same folder) |
 | `CAPTIONIST_PHOTOS_LIBRARY` | `~/Pictures/Photos Library.photoslibrary` | Photos library whose database is read for names (only if turned on) |
+| `CAPTIONIST_WIKIPEDIA_URL` | `https://{lang}.wikipedia.org` | Wikipedia address used to check pages |
 | `CAPTIONIST_NO_OPEN` | – | Don't open the browser on start |
 | `CAPTIONIST_DEV` | – | Also allow the Vite dev origin (see Development) |
 
@@ -103,11 +105,12 @@ TypeScript end to end. A small Node server orchestrates three things: Photos (th
 | `src/server/session.ts` | In-memory session: the loaded Photos selection and its prepared images |
 | `src/core/people.ts` | Read-only lookup of person names in the Photos library database (`node:sqlite`) |
 | `src/server/profile.ts` | Who's who (owner, relations, opt-in) persisted to `~/.captionist/profile.json` |
-| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, progress, profile, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `examples.ts` (count, clear) |
+| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, progress, profile, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `lines.ts` (another proposal for one line), `examples.ts` (count, clear) |
 | `src/server/drafts-service.ts` | `commitApproved` / `undoWritten`: the only code that writes captions to Photos |
 | `src/server/store.ts` | Draft store persisted to `~/.captionist/drafts.json` |
+| `src/server/lines.ts`, `wikipedia.ts`, `places.ts` | Optional lines under a caption: proposals, Wikipedia check, place names (OpenStreetMap) |
 | `src/server/examples.ts` | Style examples (rewritten captions) persisted to `~/.captionist/style-examples.json`, and their selection for a prompt |
-| `src/shared/` | Code shared by server and front end, with no Node imports: DTO types, `errMsg` |
+| `src/shared/` | Code shared by server and front end, with no Node imports: DTO types, `errMsg`, the lines of a caption text (`lines.ts`) |
 | `src/cli/describe.ts` | Headless CLI |
 | `web/` | React 19 + Vite front end (3 screens: selection and context, review, done) |
 | `test/` | Integration tests with fakes for macOS tools and the Anthropic API |
@@ -129,7 +132,7 @@ The local API can write to your Photos library, so it is treated as a sensitive 
 - Non-GET requests must be `application/json`, which blocks cross-site form posts.
 - Photo selection is capped at 60 per batch; temporary exports are deleted on shutdown.
 
-What leaves your machine: each photo, downscaled to 1568 px JPEG, plus the text context you typed and (if enabled) its date and GPS position, sent to the Anthropic API. Review Anthropic's data-handling terms if that matters for your library. The API key is read from the environment and never stored.
+What leaves your machine: each photo, downscaled to 1568 px JPEG, plus the text context you typed and (if enabled) its date and GPS position, sent to the Anthropic API. With that option on, the GPS position is also sent to OpenStreetMap (Nominatim) to find the place name. Titles of proposed articles, and names and cities of recognized landmarks, are sent to Wikipedia to check that they exist. Review Anthropic's data-handling terms if that matters for your library. The API key is read from the environment and never stored.
 
 ## Development
 
@@ -162,7 +165,6 @@ It covers the full workflow (selection, SSE generation, prompt content, edit/app
 - Validate and harden the JXA layer on a real library; add a smoke-test script to run on a Mac.
 - Menu-bar app with a global shortcut (⌥⌘D) to caption the current selection, then open the review UI.
 - `--interactive` terminal review mode.
-- Place names from GPS (reverse geocoding) instead of raw coordinates.
 - UI internationalization; a setting for "review every photo" vs "approve all by default".
 - Caption quality eval on a small labelled set.
 

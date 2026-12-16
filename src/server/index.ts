@@ -13,6 +13,7 @@ import { loadProfile } from "./profile.js";
 import { draftRoutes } from "./routes/drafts.js";
 import { exampleRoutes } from "./routes/examples.js";
 import { generateRoutes } from "./routes/generate.js";
+import { lineRoutes } from "./routes/lines.js";
 import { selectionRoutes } from "./routes/selection.js";
 import { apiGuard } from "./security.js";
 import { currentSession } from "./session.js";
@@ -24,6 +25,7 @@ app.onError((err, c) => c.json({ error: errMsg(err) }, 500));
 app.route("/api", selectionRoutes);
 app.route("/api", generateRoutes);
 app.route("/api", draftRoutes);
+app.route("/api", lineRoutes);
 app.route("/api", exampleRoutes);
 
 // Front end (web/dist, after `npm run build`), with index.html as the SPA fallback

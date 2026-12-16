@@ -4,10 +4,12 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { describeImage, type PersonInPhoto } from "../../core/claude.js";
 import { mapPool } from "../../core/pool.js";
-import { cleanPlace, normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
+import { captionOnly, composeText } from "../../shared/lines.js";
+import { normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
 import { examplesFor } from "../examples.js";
+import { buildLines } from "../lines.js";
 import { placeFor } from "../places.js";
 import { getProfile } from "../profile.js";
 import { currentSession } from "../session.js";
@@ -58,23 +60,21 @@ generateRoutes.post("/generate", async (c) => {
         const emoji = emojiFor(p.id);
         // Names edited by the user if sent, otherwise those Photos has
         const people = req.perPhotoPeople && p.id in req.perPhotoPeople ? normalizeNames(req.perPhotoPeople[p.id]) : p.people;
-        // The place: typed by the user (now or before) wins; else from GPS, only if metadata is on
-        const typed = req.perPhotoPlace && p.id in req.perPhotoPlace ? cleanPlace(req.perPhotoPlace[p.id]) : undefined;
-        const ownerPlace = typed ?? (existing?.placeSource === "owner" ? (existing.place ?? "") : undefined);
-        const place =
-          ownerPlace !== undefined
-            ? ownerPlace
-              ? { name: ownerPlace, source: "owner" as const }
-              : null
-            : req.includeMeta && p.location
-              ? await placeFor(p.location.lat, p.location.lon, req.lang).then((name) => (name ? { name, source: "gps" as const } : null))
-              : null;
-        const caption = await describeImage(client, MODEL, {
+        // The place: typed by the user in the 📍 line wins; else from GPS, only if metadata is on
+        const ownerPlace = existing?.placeSource === "owner" ? existing.place : undefined;
+        const found = !ownerPlace && req.includeMeta && p.location ? await placeFor(p.location.lat, p.location.lon, req.lang) : null;
+        const place = ownerPlace
+          ? { name: ownerPlace, source: "owner" as const }
+          : found
+            ? { name: found.name, road: found.road, source: "gps" as const }
+            : null;
+        const { caption, details } = await describeImage(client, MODEL, {
           imageBase64: (await readFile(p.fullPath as string)).toString("base64"),
           lang: req.lang,
           style: req.style,
           tones,
           emoji,
+          withDetails: true,
           examples: examplesFor(req.lang, tones),
           people: withRelations(people),
           place,
@@ -82,12 +82,27 @@ generateRoutes.post("/generate", async (c) => {
           photoContext,
           date: req.includeMeta ? p.date : null,
           location: req.includeMeta ? p.location : null,
-          previous: feedback && existing ? existing.caption : undefined,
+          previous: feedback && existing ? captionOnly(existing.caption, existing.lines) : undefined,
           feedback,
         });
-        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones, emoji, people,
+        const lines = await buildLines(details, {
+          lang: req.lang,
+          ownerLine: ownerPlace ? existing?.lines?.find((l) => l.kind === "place") : undefined,
+          ownerPlace,
+          found,
+        });
+        const draft = await patchDraft(p.id, {
+          caption: composeText(caption, lines),
+          lines,
+          generatedCaption: caption,
+          lang: req.lang,
+          status: "draft",
+          photoContext,
+          tones,
+          emoji,
+          people,
           place: place?.name ?? "",
-          placeSource: ownerPlace !== undefined ? "owner" : "gps",
+          placeSource: ownerPlace ? "owner" : "gps",
         });
         await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
       } catch (err) {

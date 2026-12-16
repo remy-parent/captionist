@@ -7,26 +7,32 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Lang } from "../shared/types.js";
 import { DATA_DIR } from "./store.js";
+import { createThrottle } from "./throttle.js";
 
 const FILE = join(DATA_DIR, "places.json");
 const BASE_URL = process.env.CAPTIONIST_GEOCODER_URL ?? "https://nominatim.openstreetmap.org";
-const MIN_INTERVAL_MS = Number(process.env.CAPTIONIST_GEOCODER_INTERVAL_MS ?? 1100);
+// The policy allows one request per second
+const throttled = createThrottle(Number(process.env.CAPTIONIST_GEOCODER_INTERVAL_MS ?? 1100));
 const TIMEOUT_MS = 5000;
 // No personal data by default; CAPTIONIST_GEOCODER_CONTACT adds a contact, as the policy recommends.
 const CONTACT = process.env.CAPTIONIST_GEOCODER_CONTACT?.trim();
 export const USER_AGENT = `Captionist/0.1${CONTACT ? ` (${CONTACT})` : ""}`;
 
-/** null = Nominatim found nothing there (cached too, so it isn't asked again). */
-let cache: Record<string, string | null> | null = null;
-let queue: Promise<unknown> = Promise.resolve();
-let lastRequest = 0;
+/**
+ * `name`: the full place. `spot`: the nearest named place and the city, or the neighbourhood and the city; never a
+ * street, which is in `road` (it may be where someone lives).
+ */
+export type Place = { name: string; spot: string; road?: string };
+
+/** null = Nominatim found nothing there (cached too, so it isn't asked again). Entries without `spot` are older: asked again. */
+let cache: Record<string, Partial<Place> | string | null> | null = null;
 
 const keyOf = (lat: number, lon: number, lang: Lang) => `${lat.toFixed(4)},${lon.toFixed(4)},${lang}`;
 
-async function loadCache(): Promise<Record<string, string | null>> {
+async function loadCache(): Promise<Record<string, Partial<Place> | string | null>> {
   if (cache) return cache;
   try {
-    cache = JSON.parse(await readFile(FILE, "utf8")) as Record<string, string | null>;
+    cache = JSON.parse(await readFile(FILE, "utf8")) as Record<string, Partial<Place> | string | null>;
   } catch {
     cache = {};
   }
@@ -35,45 +41,40 @@ async function loadCache(): Promise<Record<string, string | null>> {
 
 type NominatimAddress = Partial<
   Record<
-    | "suburb" | "quarter" | "neighbourhood" | "city_district" | "city" | "town" | "village" | "municipality" | "state" | "country",
+    | "road" | "suburb" | "quarter" | "neighbourhood" | "city_district" | "city" | "town" | "village" | "municipality" | "state" | "country",
     string
   >
 >;
 
-/** "Place du Palais, Monaco-Ville, Monaco": nearest named feature, area, city, country (no repeats). */
-export function formatPlace(result: { name?: string; address?: NominatimAddress }): string | null {
-  const a = result.address ?? {};
-  const parts = [
-    result.name,
-    a.suburb ?? a.quarter ?? a.neighbourhood ?? a.city_district,
-    a.city ?? a.town ?? a.village ?? a.municipality ?? a.state,
-    a.country,
-  ];
+/** Joins the parts that exist, without repeats. */
+function joinParts(parts: (string | undefined)[]): string {
   const out: string[] = [];
   for (const part of parts) {
     const p = part?.replace(/\s+/g, " ").trim();
     if (p && !out.some((o) => o.toLowerCase() === p.toLowerCase())) out.push(p);
   }
-  return out.length > 0 ? out.join(", ") : null;
+  return out.join(", ");
 }
 
-/** One request at a time, at least MIN_INTERVAL_MS apart (the policy allows 1 per second). */
-function throttled<T>(task: () => Promise<T>): Promise<T> {
-  const run = queue.then(async () => {
-    const wait = lastRequest + MIN_INTERVAL_MS - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastRequest = Date.now();
-    return task();
-  });
-  queue = run.catch(() => undefined);
-  return run;
+/** name "Place du Palais, Monaco-Ville, Monaco" (nearest named feature, area, city, country), spot "Place du Palais, Monaco". */
+export function formatPlace(result: { name?: string; category?: string; address?: NominatimAddress }): Place | null {
+  const a = result.address ?? {};
+  // "quarter" is the one people use ("Vieux Nice", whose suburb is "Carabacel")
+  const district = a.quarter ?? a.suburb ?? a.neighbourhood ?? a.city_district;
+  const city = a.city ?? a.town ?? a.village ?? a.municipality ?? a.state;
+  const name = joinParts([result.name, district, city, a.country]);
+  if (!name) return null;
+  const nearest = result.category === "highway" ? undefined : result.name;
+  return { name, spot: joinParts([nearest || district, city]) || (a.country ?? ""), ...(a.road ? { road: a.road } : {}) };
 }
 
-/** The place name for these coordinates, from the cache or Nominatim; null if none or on error. */
-export async function placeFor(lat: number, lon: number, lang: Lang): Promise<string | null> {
+/** The place for these coordinates, from the cache or Nominatim; null if none or on error. */
+export async function placeFor(lat: number, lon: number, lang: Lang): Promise<Place | null> {
   const store = await loadCache();
   const key = keyOf(lat, lon, lang);
-  if (key in store) return store[key] ?? null;
+  const known = store[key];
+  if (known === null) return null;
+  if (typeof known === "object" && known.name && known.spot !== undefined) return known as Place;
   try {
     const place = await throttled(async () => {
       const url = new URL("/reverse", BASE_URL);
@@ -87,7 +88,7 @@ export async function placeFor(lat: number, lon: number, lang: Lang): Promise<st
       }).toString();
       const res = await fetch(url, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (!res.ok) throw new Error(`Nominatim: HTTP ${res.status}`);
-      const body = (await res.json()) as { error?: string; name?: string; address?: NominatimAddress };
+      const body = (await res.json()) as { error?: string; name?: string; category?: string; address?: NominatimAddress };
       return body.error ? null : formatPlace(body);
     });
     store[key] = place;

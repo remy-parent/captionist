@@ -11,6 +11,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { tsImport } from "tsx/esm/api";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,8 +21,21 @@ let child;
 let tmp;
 let setLog;
 let serverOutput = "";
+// A draft from before the lines were part of the caption text, with the photo's position in its link
+const OLD_DRAFT = {
+  id: "OLD/L0/001",
+  caption: "Une légende",
+  status: "draft",
+  updatedAt: "",
+  lines: [
+    { emoji: "📍", text: "La Croisette, Cannes", url: "https://www.google.com/maps/search/?api=1&query=43.55131%2C7.01749", on: true },
+    { emoji: "🧐", text: "Un fait.", on: false },
+    { emoji: "🎬", text: "Un film", on: true },
+  ],
+};
 let photos; // from POST /api/selection
 let library; // fake Photos library folder
+let wiki; // fake Wikipedia: { url, requests, fail }
 let geo; // fake Nominatim: { url, requests, fail }
 
 // Fake OpenStreetMap Nominatim /reverse, keyed by latitude
@@ -30,6 +44,8 @@ function startFakeNominatim() {
   const places = {
     43.7314: { name: "Place du Palais", address: { quarter: "Monaco-Ville", city: "Monaco", country: "Monaco" } },
     38.7223: { name: "", address: { suburb: "Baixa", city: "Lisboa", country: "Portugal" } },
+    43.5513: { category: "highway", name: "Boulevard de la Croisette", address: { road: "Boulevard de la Croisette", quarter: "La Croisette", suburb: "La Lepre", city: "Cannes", country: "France" } },
+    43.6954: { category: "tourism", name: "Cascade du château", address: { road: "Rue Cachée", quarter: "Vieux Nice", suburb: "Carabacel", city: "Nice", country: "France" } },
     45.1885: { name: "Bastille", address: { city: "Grenoble", country: "France" } },
   };
   const server = http.createServer((req, res) => {
@@ -44,6 +60,39 @@ function startFakeNominatim() {
   });
   return new Promise((resolve) =>
     server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}` }))),
+  );
+}
+
+// Fake MediaWiki API, at /fr/w/api.php and /en/w/api.php
+function startFakeWikipedia() {
+  const state = { requests: [], fail: false };
+  const pages = {
+    "fr:Palais des festivals": { ns: 0, title: "Palais des festivals", pageprops: { disambiguation: "" } },
+    "fr:Palais des festivals et des congrès de Cannes": { ns: 0, title: "Palais des festivals et des congrès de Cannes" },
+    "fr:Boulevard de la Croisette": { ns: 0, title: "Boulevard de la Croisette" },
+    "fr:Pan-bagnat": { ns: 0, title: "Pan-bagnat" },
+    "fr:Socca": { ns: 0, title: "Socca" },
+    "fr:Mercure": { ns: 0, title: "Mercure", pageprops: { disambiguation: "" } },
+    "en:Bocca della Verità": { ns: 0, title: "Bocca della Verità" },
+    "en:Eiffel Tower": { ns: 0, title: "Eiffel Tower", langlinks: [{ lang: "fr", title: "Tour Eiffel" }] },
+  };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    const lang = url.pathname.split("/")[1];
+    const search = url.searchParams.get("srsearch");
+    const title = url.searchParams.get("titles") ?? `search ${search}`;
+    state.requests.push(`${lang}:${title}`);
+    if (state.fail) return void res.writeHead(503).end();
+    if (search) {
+      // Same order as the real one: close titles first, not always the right place
+      const results = lang === "fr" ? ["Palais des festivals", "Palais des festivals de Bayreuth", "Palais des festivals et des congrès de Cannes"] : [];
+      return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ query: { search: results.map((t) => ({ ns: 0, title: t })) } }));
+    }
+    const page = pages[`${lang}:${title}`] ?? { ns: 0, title, missing: true };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ query: { pages: [page] } }));
+  });
+  return new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}/{lang}` }))),
   );
 }
 const photosDb = () => path.join(library, "database", "Photos.sqlite");
@@ -100,8 +149,10 @@ before(async () => {
   setLog = path.join(tmp, "set.log");
   library = path.join(tmp, "Photos Library.photoslibrary");
   makeFakePhotosLibrary(library);
+  fs.writeFileSync(path.join(tmp, "drafts.json"), JSON.stringify({ [OLD_DRAFT.id]: OLD_DRAFT }));
   mock = await startMockAnthropic();
   geo = await startFakeNominatim();
+  wiki = await startFakeWikipedia();
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
@@ -115,6 +166,8 @@ before(async () => {
       CAPTIONIST_DRAFTS: path.join(tmp, "drafts.json"),
       CAPTIONIST_PHOTOS_LIBRARY: library,
       CAPTIONIST_GEOCODER_URL: geo.url,
+      CAPTIONIST_WIKIPEDIA_URL: wiki.url,
+      CAPTIONIST_WIKIPEDIA_INTERVAL_MS: "0",
       CAPTIONIST_GEOCODER_INTERVAL_MS: "0",
       ANTHROPIC_BASE_URL: mock.url,
       ANTHROPIC_API_KEY: "test",
@@ -139,6 +192,7 @@ after(() => {
   child?.kill();
   mock?.server.close();
   geo?.server.close();
+  wiki?.server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -395,12 +449,13 @@ describe("draft → review → commit workflow", () => {
       return { events, calls: mock.calls.length - before };
     };
 
-    it("asks for JSON with a single caption field", async () => {
+    it("asks for JSON with the caption and the fields behind the lines", async () => {
       await one(photos[0]);
       const { format } = mock.calls.at(-1);
       assert.equal(format.type, "json_schema");
-      assert.deepEqual(format.schema.required, ["caption"]);
-      assert.deepEqual(Object.keys(format.schema.properties), ["caption"]);
+      const fields = ["caption", "landmark_name", "landmark_city", "fun_fact", "wiki_title", "wiki_lang", "food_name", "extras"];
+      assert.deepEqual(format.schema.required, fields);
+      assert.deepEqual(Object.keys(format.schema.properties), fields);
       assert.equal(format.schema.additionalProperties, false);
     });
 
@@ -598,7 +653,7 @@ describe("draft → review → commit workflow", () => {
       assert.equal([...system.matchAll(/^Pas ceci : Test caption \d+\.$/gm)].length, 5);
       assert.ok(!system.includes("My English version"), "other-language examples are left out");
       assert.match(system, /^Aucun emoji, même si les légendes réécrites ci-dessus font autrement\.$/m);
-      assert.ok(system.indexOf("Mais ceci") < system.indexOf("Réponds uniquement avec la légende."));
+      assert.ok(system.indexOf("Mais ceci") < system.indexOf("Le champ caption contient uniquement la légende."));
 
       await gen(p2, "en", ["funny"]);
       const en = mock.calls.at(-1).system;
@@ -780,7 +835,7 @@ describe("draft → review → commit workflow", () => {
       assert.equal(geo.requests.length, before);
       assert.match(mock.calls.at(-1).text, /Place du Palais/);
       const cache = JSON.parse(fs.readFileSync(path.join(tmp, "places.json"), "utf8"));
-      assert.equal(cache["43.7314,7.4201,fr"], "Place du Palais, Monaco-Ville, Monaco");
+      assert.deepEqual(cache["43.7314,7.4201,fr"], { name: "Place du Palais, Monaco-Ville, Monaco", spot: "Place du Palais, Monaco" });
     });
 
     it("sends nothing to OpenStreetMap when metadata is off or the photo has no GPS", async () => {
@@ -817,20 +872,296 @@ describe("draft → review → commit workflow", () => {
       assert.match(mock.calls.at(-1).text, /: Bastille, Grenoble, France$/m);
     });
 
-    it("uses the place typed by the user instead of GPS, and keeps it for later generations", async () => {
+    it("uses the place typed in the 📍 line instead of GPS, and keeps it for later generations", async () => {
       const before = geo.requests.length;
-      await gen(G1, { perPhotoPlace: { [G1]: "  Rocher   de Monaco " } });
-      assert.match(mock.calls.at(-1).text, /^Lieu indiqué par le propriétaire : Rocher de Monaco$/m);
-      assert.ok(!mock.calls.at(-1).text.includes("Place du Palais"));
+      await postJson("/api/draft", { id: G1, caption: "Ma légende\n📍 Rocher   de Monaco" });
       assert.deepEqual([(await draft(G1)).place, (await draft(G1)).placeSource], ["Rocher de Monaco", "owner"]);
-
-      await gen(G1); // not sent again (e.g. after a page reload): the typed place is kept
-      assert.match(mock.calls.at(-1).text, /^Lieu indiqué par le propriétaire : Rocher de Monaco$/m);
-
-      await gen(G1, { perPhotoPlace: { [G1]: "" } }); // cleared: no place at all, not even GPS
-      assert.ok(!mock.calls.at(-1).text.includes("Lieu"));
-      assert.deepEqual([(await draft(G1)).place, (await draft(G1)).placeSource], ["", "owner"]);
+      for (let i = 0; i < 2; i++) {
+        await gen(G1);
+        assert.match(mock.calls.at(-1).text, /^Lieu indiqué par le propriétaire : Rocher de Monaco$/m);
+        assert.ok(!mock.calls.at(-1).text.includes("Place du Palais"));
+        assert.match((await draft(G1)).caption, /^Test caption \d+\.\n📍 Rocher   de Monaco : https:/);
+      }
       assert.equal(geo.requests.length, before, "a typed place never asks OpenStreetMap");
     });
+  });
+
+  describe("lines under the caption", () => {
+    const CANNES = "L1/L0/001";
+    const NO_GPS = "L2/L0/001";
+    const NICE = "L3/L0/001";
+    const REFRESHED = "L4/L0/001"; // same place
+    const PLAIN = "L5/L0/001";
+    const MAPS = "https://www.google.com/maps/search/?api=1&query=";
+    const empty = { caption: "Une légende", landmark_name: "", landmark_city: "", fun_fact: "", wiki_title: "", wiki_lang: "fr", food_name: "", extras: [] };
+    const gen = async (id, fields, extra = {}) => {
+      mock.queue.push(reply(JSON.stringify({ ...empty, ...fields })));
+      const events = await generate({ ids: [id], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
+      assert.equal(events[0].type, "draft", events[0].message);
+      const { caption, lines } = events[0].draft;
+      assert.equal(caption, ["Une légende", ...text(lines.filter((l) => l.on))].join("\n"), "checked lines are in the text");
+      return lines;
+    };
+    const text = (lines) => lines.map((l) => `${l.emoji} ${[l.text, l.url].filter(Boolean).join(" : ")}`);
+    const save = async (id, caption) => (await postJson("/api/draft", { id, caption })).draft;
+    const draft = async (id) => draftOf((await getJson("/api/photos")).photos, id);
+
+    before(async () => {
+      const photo = (id, location) => ({ id, filename: `${id.slice(0, 2)}.HEIC`, description: null, date: null, location });
+      fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([photo(CANNES, { lat: 43.55131, lon: 7.01749 }), photo(NO_GPS, null), photo(NICE, { lat: 43.69541, lon: 7.27981 }), photo(REFRESHED, { lat: 43.69541, lon: 7.27981 }), photo(PLAIN, null)]));
+      assert.equal((await fetch(base + "/api/selection", post({}))).status, 200);
+    });
+    after(() => fs.rmSync(path.join(tmp, "selection.json"), { force: true }));
+
+    it("tells Claude to leave out what it isn't sure of, and never to write URLs", async () => {
+      await gen(CANNES, {});
+      assert.match(mock.calls.at(-1).system, /ne remplis un champ que si tu es sûr de toi/);
+      assert.match(mock.calls.at(-1).system, /N'écris jamais d'URL/);
+      await gen(CANNES, {}, { lang: "en" });
+      assert.match(mock.calls.at(-1).system, /fill one in only when you are sure/);
+      assert.match(mock.calls.at(-1).system, /Never write a URL/);
+    });
+
+    it("landmark: Maps searches its name and city, and Wikipedia is that landmark's page", async () => {
+      const lines = await gen(CANNES, {
+        landmark_name: "Palais des Festivals", landmark_city: "Cannes", wiki_title: "Palais des Festivals",
+        fun_fact: "Il accueille le Festival de Cannes.", food_name: "Socca", extras: [{ emoji: "🎬", text: "Festival en mai" }],
+      });
+      assert.deepEqual(text(lines), [
+        `📍 Palais des Festivals : ${MAPS}Palais%20des%20Festivals%2C%20Cannes`,
+        "🧐 Il accueille le Festival de Cannes.",
+        "📜 https://fr.wikipedia.org/wiki/Palais_des_festivals_et_des_congr%C3%A8s_de_Cannes",
+        "🍽️ Socca : https://www.google.com/search?q=recette%20Socca",
+        "🎬 Festival en mai",
+      ]);
+      assert.ok(lines.every((l) => l.on), "checked by default");
+    });
+
+    it("landmark without a Wikipedia title: looks up the landmark's own name", async () => {
+      const lines = await gen(NO_GPS, { landmark_name: "Palais des Festivals", landmark_city: "Cannes" });
+      assert.equal(lines.length, 2, "a landmark needs no GPS");
+      assert.match(lines[1].url, /Palais_des_festivals_et_des_congr%C3%A8s_de_Cannes$/);
+    });
+
+    it("never links a landmark to a similar page about another city", async () => {
+      const lines = await gen(NO_GPS, { landmark_name: "Palais des Festivals", landmark_city: "Biarritz", wiki_title: "Palais des Festivals" });
+      assert.deepEqual(lines.map((l) => l.emoji), ["📍"]);
+    });
+
+    it("no landmark: nearest named place, or the neighbourhood rather than the street; searched by name, unchecked", async () => {
+      const nice = await gen(NICE, { fun_fact: "Un fait." });
+      assert.deepEqual(text(nice), [`📍 Cascade du château, Nice : ${MAPS}Cascade%20du%20ch%C3%A2teau%2C%20Nice`, "🧐 Un fait."]);
+      assert.deepEqual(nice.map((l) => l.on), [false, true]);
+      assert.match(mock.calls.at(-1).text, /^Rue la plus proche \(ne la nomme que si elle est très connue\) : Rue Cachée$/m);
+      const cannes = await gen(CANNES, {});
+      assert.deepEqual(text(cannes), [`📍 La Croisette, Cannes : ${MAPS}La%20Croisette%2C%20Cannes`]);
+      assert.ok(!JSON.stringify([nice, cannes]).match(/43\.|7\.\d|Rue Cachée/), "no position, no street");
+    });
+
+    it("a famous street is named if it has a Wikipedia page, but stays unchecked; another street is not", async () => {
+      const famous = await gen(CANNES, { landmark_name: "Boulevard de la Croisette", landmark_city: "Cannes" });
+      assert.deepEqual(famous.map((l) => [l.emoji, l.text, l.on]), [["📍", "Boulevard de la Croisette", false], ["📜", "", true]]);
+      const ordinary = await gen(NICE, { landmark_name: "Rue cachée", landmark_city: "Nice" });
+      assert.deepEqual(ordinary.map((l) => l.text), ["Cascade du château, Nice"]);
+    });
+
+    it("no GPS, metadata off, no food: no such lines", async () => {
+      assert.deepEqual(await gen(NO_GPS, {}), []);
+      assert.deepEqual(await gen(CANNES, {}, { includeMeta: false }), []);
+    });
+
+    it("recipe search in the caption's language", async () => {
+      assert.deepEqual(text(await gen(NO_GPS, { food_name: "Mac & cheese" }, { lang: "en" })), [
+        "🍽️ Mac & cheese : https://www.google.com/search?q=Mac%20%26%20cheese%20recipe",
+      ]);
+    });
+
+    it("Wikipedia: caption language first, then English, and no line if missing, ambiguous or down", async () => {
+      const url = async (wiki_title, wiki_lang = "fr") => (await gen(NO_GPS, { wiki_title, wiki_lang }))[0]?.url;
+      assert.equal(await url("Socca"), "https://fr.wikipedia.org/wiki/Socca");
+      assert.equal(await url("Bocca della Verità"), "https://en.wikipedia.org/wiki/Bocca_della_Verit%C3%A0");
+      assert.equal(await url("Eiffel Tower", "en"), "https://fr.wikipedia.org/wiki/Tour_Eiffel", "English title, French page");
+      wiki.requests.length = 0;
+      assert.equal(await url("Page Inventée"), undefined);
+      assert.deepEqual(wiki.requests, ["fr:Page Inventée", "en:Page Inventée"]);
+      assert.equal(await url("Mercure"), undefined, "disambiguation page");
+      wiki.fail = true;
+      try {
+        assert.equal(await url("Pissaladière"), undefined);
+      } finally {
+        wiki.fail = false;
+      }
+      wiki.requests.length = 0;
+      await url("Socca");
+      assert.deepEqual(wiki.requests, [], "pages already checked are not asked again");
+    });
+
+    it("drops links written by Claude, look-alike extras, and more than 2 extras", async () => {
+      const lines = await gen(NO_GPS, {
+        fun_fact: "Voir https://example.com", food_name: "www.recettes.fr", wiki_title: "https://fr.wikipedia.org/wiki/Socca",
+        extras: [
+          { emoji: "🎵", text: "example.com/chanson" },
+          { emoji: "📍", text: "Un lieu inventé" },
+          { emoji: "x", text: "Sans emoji" },
+          { emoji: "🌡️", text: "Un" }, { emoji: "🎵", text: "Deux" }, { emoji: "🐕", text: "Trois" },
+        ],
+      });
+      assert.deepEqual(text(lines), ["🌡️ Un", "🎵 Deux"]);
+    });
+
+    const recipe = "🍽️ Socca : https://www.google.com/search?q=recette%20Socca";
+
+    it("writes the caption text as is, and works out the checked lines from it", async () => {
+      await gen(NO_GPS, { fun_fact: "Un fait.", food_name: "Socca" });
+      const calls = mock.calls.length;
+      const on = (d) => d.lines.map((l) => l.on);
+      assert.deepEqual(on(await save(NO_GPS, `Une légende\n${recipe}`)), [false, true]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[NO_GPS].lines.map((l) => l.on), [false, true]);
+
+      const mine = `  Ma légende\n\n${recipe}\n🧐 Un fait, ❤️ à moi.\n#perso `;
+      await postJson("/api/draft", { id: NO_GPS, status: "approved" });
+      const edited = await save(NO_GPS, mine);
+      assert.deepEqual(on(edited), [true, true]);
+      assert.equal(edited.lines[0].text, "Un fait, ❤️ à moi.", "the user's version is kept");
+      await postJson("/api/commit", { ids: [NO_GPS] });
+      assert.deepEqual(readSets().at(-1), { id: NO_GPS, text: mine }, "exactly the text of the box");
+
+      const removed = await save(NO_GPS, "Ma légende");
+      assert.equal(removed.status, "approved", "to be written again");
+      assert.deepEqual(on(removed), [false, false]);
+      assert.equal(removed.lines[0].text, "Un fait, ❤️ à moi.");
+      assert.equal(mock.calls.length, calls, "no call to Claude");
+    });
+
+    it("learns the user's style from the caption only, and sends back only the caption", async () => {
+      await postJson("/api/examples/clear", {});
+      await gen(NO_GPS, { fun_fact: "Un fait." });
+      assert.equal((await postJson("/api/draft", { id: NO_GPS, caption: "Une légende" })).examples, 0, "removing a line is not a rewrite");
+      const { examples } = await postJson("/api/draft", { id: NO_GPS, caption: "Tout autre chose\n🧐 Un autre fait." });
+      assert.equal(examples, 1);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, "style-examples.json"), "utf8"))[0].edited, "Tout autre chose");
+      await gen(NO_GPS, {}, { feedback: { [NO_GPS]: "plus court" } });
+      assert.match(mock.calls.at(-1).text, /^Légende précédente : Tout autre chose\nRetour/m);
+      await postJson("/api/examples/clear", {});
+    });
+
+    it("📍: a new name gets a new link; a removed link stays removed", async () => {
+      await gen(NICE, {});
+      const line = (name) => `📍 ${name} : ${MAPS}${encodeURIComponent(name)}`;
+      const [old] = (await draft(NICE)).lines;
+      // Renamed, with the old link still there
+      const renamed = await save(NICE, `Une légende\n📍 Chez Mamie, Nice : ${old.url}`);
+      assert.equal(renamed.caption, `Une légende\n${line("Chez Mamie, Nice")}`);
+      assert.deepEqual([renamed.place, renamed.placeSource], ["Chez Mamie, Nice", "owner"]);
+      assert.equal((await save(NICE, renamed.caption)).caption, renamed.caption, "saving again changes nothing");
+      // Link removed
+      assert.equal((await save(NICE, "Une légende\n📍 Chez Mamie, Nice")).caption, "Une légende\n📍 Chez Mamie, Nice");
+      await gen(NICE, { landmark_name: "Tour Bellanda", landmark_city: "Nice" });
+      assert.equal((await draft(NICE)).caption, "Une légende\n📍 Chez Mamie, Nice", "kept as typed when regenerating");
+    });
+
+    it("📍: typed by hand on a photo without any place", async () => {
+      await gen(NO_GPS, { fun_fact: "Un fait." });
+      const d = await save(NO_GPS, "Une légende\n🧐 Un fait.\n📍 Nice");
+      assert.equal(d.caption, `Une légende\n🧐 Un fait.\n📍 Nice : ${MAPS}Nice`);
+      assert.deepEqual(d.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", true]]);
+    });
+
+    describe("↻ another proposal for one line", () => {
+      const refresh = async (id, index, ...answers) => {
+        mock.queue.push(...answers.map((a) => reply(JSON.stringify(a))));
+        const before = mock.calls.length;
+        const res = await fetch(base + "/api/line", post({ id, index, includeMeta: true, globalContext: "Vacances" }));
+        assert.equal(mock.queue.length, 0, "every scripted answer is used");
+        return { status: res.status, calls: mock.calls.length - before, ...(await res.json()) };
+      };
+
+      it("replaces only that line, and sends every earlier value to avoid", async () => {
+        await gen(REFRESHED, { fun_fact: "Fait un.", food_name: "Socca" });
+        await save(REFRESHED, `Ma légende à moi\n🧐 Fait un.\n${recipe}`);
+        const first = await refresh(REFRESHED, 1, { fun_fact: "Fait deux." });
+        assert.equal(first.draft.caption, `Ma légende à moi\n🧐 Fait deux.\n${recipe}`);
+        const call = mock.calls.at(-1);
+        assert.deepEqual(Object.keys(call.format.schema.properties), ["fun_fact"]);
+        assert.equal(call.imageType, "image/jpeg");
+        assert.match(call.text, /^Contexte général : Vacances$/m);
+        assert.match(call.text, /Déjà proposé, à éviter :\n- Fait un\.\n/);
+        assert.match(call.system, /N'écris jamais d'URL/);
+        const second = await refresh(REFRESHED, 1, { fun_fact: "Fait trois." });
+        assert.match(mock.calls.at(-1).text, /à éviter :\n- Fait un\.\n- Fait deux\.\n/);
+        assert.deepEqual(second.draft.lines.map((l) => [l.text, l.on]), [["Cascade du château, Nice", false], ["Fait trois.", true], ["Socca", true]]);
+      });
+
+      it("an unchecked line changes but stays out of the text", async () => {
+        const before = (await draft(REFRESHED)).caption;
+        const r = await refresh(REFRESHED, 0, { landmark_name: "Tour Bellanda", landmark_city: "Nice" });
+        assert.equal(r.draft.caption, before);
+        assert.deepEqual([r.draft.lines[0].text, r.draft.lines[0].url, r.draft.lines[0].on], ["Tour Bellanda", `${MAPS}Tour%20Bellanda%2C%20Nice`, false]);
+      });
+
+      it("retries once on a repeated answer, then keeps the line", async () => {
+        const before = await draft(REFRESHED);
+        const ok = await refresh(REFRESHED, 0, { landmark_name: "Cascade du chateau", landmark_city: "Nice" }, { landmark_name: "Port Lympia", landmark_city: "Nice" });
+        assert.equal(ok.calls, 2);
+        assert.equal(ok.draft.lines[0].text, "Port Lympia");
+        const same = await refresh(REFRESHED, 1, { fun_fact: "Fait un !" }, { fun_fact: "FAIT DEUX" });
+        assert.equal(same.found, false);
+        assert.deepEqual((await draft(REFRESHED)).lines[1], before.lines[1]);
+      });
+
+      it("says when there is nothing else to propose, without retrying", async () => {
+        const before = await draft(REFRESHED);
+        const r = await refresh(REFRESHED, 2, { food_name: "" });
+        assert.deepEqual([r.status, r.found, r.calls], [200, false, 1]);
+        assert.deepEqual(await draft(REFRESHED), before);
+      });
+
+      it("📜: only a page that exists", async () => {
+        await gen(PLAIN, { wiki_title: "Socca" });
+        const ok = await refresh(PLAIN, 0, { wiki_title: "Page Inventée", wiki_lang: "fr" }, { wiki_title: "Pan-bagnat", wiki_lang: "fr" });
+        assert.equal(ok.draft.caption, "Une légende\n📜 https://fr.wikipedia.org/wiki/Pan-bagnat");
+        assert.match(mock.calls.at(-1).text, /- Socca\n- Page Inventée\n/);
+        assert.equal((await refresh(PLAIN, 0, { wiki_title: "Rien 1" }, { wiki_title: "Rien 2" })).found, false);
+      });
+
+      it("extras: another subject, with its own emoji", async () => {
+        await gen(PLAIN, { extras: [{ emoji: "🎬", text: "Un film" }, { emoji: "🎵", text: "Une chanson" }] });
+        const r = await refresh(PLAIN, 0, { extras: [{ emoji: "🎵", text: "Autre chanson" }] }, { extras: [{ emoji: "📚", text: "Un livre" }] });
+        assert.equal(r.draft.caption, "Une légende\n📚 Un livre\n🎵 Une chanson");
+      });
+
+      it("a written photo goes back to approved only if its text changed", async () => {
+        await gen(REFRESHED, { fun_fact: "Fait un." });
+        await postJson("/api/draft", { id: REFRESHED, status: "approved" });
+        await postJson("/api/commit", { ids: [REFRESHED] });
+        assert.equal((await refresh(REFRESHED, 0, { landmark_name: "Tour Bellanda" })).draft.status, "written");
+        assert.equal((await refresh(REFRESHED, 1, { fun_fact: "Fait deux." })).draft.status, "approved");
+      });
+
+      it("rejects an unknown line", async () => {
+        assert.equal((await refresh(REFRESHED, 9)).status, 404);
+        assert.equal((await refresh("unknown", 0)).status, 404);
+      });
+    });
+  });
+
+  it("converts drafts saved before the lines were part of the text, and checks or unchecks lines in it", async () => {
+    const { draft: up } = await postJson("/api/draft", { id: OLD_DRAFT.id }); // loaded when the server started
+    const { upgradeDraft, toggleLine, settleText } = await tsImport("../src/shared/lines.ts", import.meta.url);
+    const place = "📍 La Croisette, Cannes : https://www.google.com/maps/search/?api=1&query=La%20Croisette%2C%20Cannes";
+    assert.equal(up.caption, `Une légende\n${place}\n🎬 Un film`);
+    assert.deepEqual(up.lines.map((l) => l.kind), ["place", "fact", "extra"]);
+    assert.equal(upgradeDraft(up), up, "only once");
+
+    // Checkboxes: a line goes back to its own place, around the user's edits
+    const typed = `Ma version\n${place}\nune note\n🎬 Un film`;
+    const added = toggleLine(typed, up.lines, 1, true);
+    assert.equal(added.text, `Ma version\n${place}\n🧐 Un fait.\nune note\n🎬 Un film`);
+    assert.equal(toggleLine(added.text, added.lines, 1, false).text, typed);
+    const all = up.lines.map((l) => ({ ...l, on: false }));
+    assert.equal(toggleLine("Ma version\n🎬 Un film", up.lines, 0, true).text, `Ma version\n${place}\n🎬 Un film`);
+    assert.equal(toggleLine("Ma version\n", all, 2, true).text, "Ma version\n🎬 Un film");
+    // A caption starting with the emoji of an extra is still the caption
+    assert.equal(settleText("🎬 Moteur !", all, "fr").lines[2].on, false);
   });
 });

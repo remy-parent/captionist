@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { DEFAULT_TONES, effectiveStyle, normalizeTones, type Lang, type Style, type Tone } from "../shared/types.js";
+import { DEFAULT_TONES, effectiveStyle, normalizeTones, type InfoLine, type Lang, type Style, type Tone } from "../shared/types.js";
 
 export const DEFAULT_MODEL = "claude-haiku-5-5";
 
@@ -84,6 +84,33 @@ function emojiRule(lang: Lang, on: boolean, withExamples: boolean): string {
     : `Aucun emoji${anyway}.`;
 }
 
+/** How to fill the fields next to the caption. Links are built by the app: Claude only gives names. */
+function detailsRule(lang: Lang): string {
+  return lang === "en"
+    ? [
+        "The caption field holds the caption only. The other fields become optional lines under it: fill one in only when you are sure, " +
+          'otherwise leave it empty ("" or []). Nothing is better than something wrong. Never write a URL or a web address: the app builds the links.',
+        "- landmark_name, landmark_city: a landmark, monument or famous artwork visible in the photo, and its city, only if the image and the context make you sure of it. " +
+          "A street only if it is world-famous, like the Champs-Élysées; never an ordinary street.",
+        "- fun_fact: one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place or the subject. Never about the people.",
+        "- wiki_title, wiki_lang: the exact title of a Wikipedia article and its language (en or fr, preferably en). If there is a landmark, it is that landmark's article; " +
+          "otherwise the main subject's, if it deserves one. Never a person in the photo.",
+        "- food_name: the dish clearly visible in the photo, in English, if it is something people cook.",
+        "- extras: at most 2 other really useful lines, each with one emoji and a short text, on a subject not covered above. Most often, none.",
+      ].join("\n")
+    : [
+        "Le champ caption contient uniquement la légende. Les autres champs deviennent des lignes facultatives en dessous : ne remplis un champ que si tu es sûr de toi, " +
+          'sinon laisse-le vide ("" ou []). Mieux vaut rien qu\'une erreur. N\'écris jamais d\'URL ni d\'adresse web : c\'est l\'application qui construit les liens.',
+        "- landmark_name, landmark_city : un monument, un lieu célèbre ou une œuvre connue visible sur la photo, et sa ville, seulement si l'image et le contexte te rendent sûr de toi. " +
+          "Une rue seulement si elle est très connue, comme les Champs-Élysées ; jamais une rue ordinaire.",
+        "- fun_fact : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu ou le sujet. Jamais sur les personnes.",
+        "- wiki_title, wiki_lang : le titre exact d'un article Wikipédia et sa langue (fr ou en, de préférence fr). S'il y a un monument, c'est l'article de ce monument ; " +
+          "sinon celui du sujet principal, s'il le mérite. Jamais une personne présente sur la photo.",
+        "- food_name : le plat clairement visible sur la photo, en français, si c'est quelque chose qui se cuisine.",
+        "- extras : au maximum 2 autres lignes vraiment utiles, chacune avec un emoji et un texte court, sur un sujet pas encore couvert. Le plus souvent, aucune.",
+      ].join("\n");
+}
+
 /** Rule added when the message gives a place. */
 function placeRule(lang: Lang): string {
   return lang === "en"
@@ -110,6 +137,7 @@ export function systemPrompt(
   withPeople = false,
   withPlace = false,
   emoji = false,
+  withDetails = false,
 ): string {
   const voice = examplesSection(lang, examples);
   const people = [withPeople ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
@@ -134,7 +162,7 @@ export function systemPrompt(
       people,
       voice,
       emojiRule(lang, emoji, examples.length > 0),
-      "Reply with the caption only.",
+      withDetails ? detailsRule(lang) : "Reply with the caption only.",
     ]
       .filter(Boolean)
       .join("\n");
@@ -157,7 +185,7 @@ export function systemPrompt(
     people,
     voice,
     emojiRule(lang, emoji, examples.length > 0),
-    "Réponds uniquement avec la légende.",
+    withDetails ? detailsRule(lang) : "Réponds uniquement avec la légende.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -174,12 +202,14 @@ export type DescribeInput = {
   tones?: Tone[];
   /** true: the caption ends with exactly one emoji. Otherwise: no emoji. */
   emoji?: boolean;
+  /** Also ask for the place, fun fact, Wikipedia title… shown as lines under the caption. */
+  withDetails?: boolean;
   /** The user's earlier rewrites, best matches first. */
   examples?: VoiceExample[];
   /** People in the photo (from Photos, edited by the owner), with their relation to the owner. */
   people?: PersonInPhoto[];
   /** Place name: found from GPS (approximate), or given by the owner. */
-  place?: { name: string; source: "gps" | "owner" } | null;
+  place?: { name: string; road?: string; source: "gps" | "owner" } | null;
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
@@ -197,6 +227,7 @@ const LABELS = {
     gps: "Position GPS (latitude, longitude)",
     people: "Personnes sur la photo",
     placeGps: "Lieu d'après le GPS (approximatif : le point le plus proche sur la carte)",
+    road: "Rue la plus proche (ne la nomme que si elle est très connue)",
     placeOwner: "Lieu indiqué par le propriétaire",
     me: "c'est le propriétaire : « moi »",
     relation: (r: string) => `« ${r} » pour le propriétaire`,
@@ -214,6 +245,7 @@ const LABELS = {
     gps: "GPS position (latitude, longitude)",
     people: "People in the photo",
     placeGps: "Place from GPS (approximate: the nearest point on the map)",
+    road: "Nearest street (only name it if it is famous)",
     placeOwner: "Place given by the owner",
     me: 'the owner: "me"',
     relation: (r: string) => `the owner's "${r}"`,
@@ -226,7 +258,10 @@ const LABELS = {
   },
 } as const;
 
-export function userText(input: DescribeInput): string {
+type ContextInput = Pick<DescribeInput, "lang" | "people" | "place" | "globalContext" | "photoContext" | "date" | "location">;
+
+/** What is known about the photo, one item per line. */
+function contextLines(input: ContextInput): string[] {
   const L = LABELS[input.lang];
   const lines: string[] = [];
   const global = input.globalContext?.trim();
@@ -240,11 +275,18 @@ export function userText(input: DescribeInput): string {
     lines.push(`${L.people} : ${who.join(", ")}`);
   }
   if (input.place?.name) lines.push(`${input.place.source === "owner" ? L.placeOwner : L.placeGps} : ${input.place.name}`);
+  if (input.place?.road) lines.push(`${L.road} : ${input.place.road}`);
   if (input.date) {
     const date = new Date(input.date).toLocaleDateString(L.locale, { day: "numeric", month: "long", year: "numeric" });
     lines.push(`${L.date} : ${date}`);
   }
   if (input.location) lines.push(`${L.gps} : ${input.location.lat.toFixed(4)}, ${input.location.lon.toFixed(4)}`);
+  return lines;
+}
+
+export function userText(input: DescribeInput): string {
+  const L = LABELS[input.lang];
+  const lines = contextLines(input);
   const retry = Boolean(input.previous && input.feedback?.trim());
   if (retry) {
     lines.push(`${L.previous} : ${input.previous}`);
@@ -270,6 +312,48 @@ const CAPTION_FORMAT = {
     additionalProperties: false,
   },
 } as const;
+
+const str = (description: string) => ({ type: "string", description });
+
+// Same, with the fields behind the lines under the caption. "" or [] = nothing to say.
+const DETAILS_FORMAT = {
+  type: "json_schema",
+  schema: {
+    type: "object",
+    properties: {
+      ...CAPTION_FORMAT.schema.properties,
+      landmark_name: str("Landmark visible in the photo, or empty."),
+      landmark_city: str("City of that landmark, or empty."),
+      fun_fact: str("One short, well-established fact, or empty."),
+      wiki_title: str("Exact Wikipedia article title, or empty. Not a URL."),
+      wiki_lang: { type: "string", enum: ["fr", "en"] },
+      food_name: str("Dish visible in the photo, or empty."),
+      extras: {
+        type: "array",
+        description: "At most 2 other lines; usually empty.",
+        items: {
+          type: "object",
+          properties: { emoji: str("One emoji."), text: str("Short text, no URL.") },
+          required: ["emoji", "text"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["caption", "landmark_name", "landmark_city", "fun_fact", "wiki_title", "wiki_lang", "food_name", "extras"],
+    additionalProperties: false,
+  },
+} as const;
+
+/** The fields next to the caption, cleaned. "" = nothing. */
+export type Details = {
+  landmarkName: string;
+  landmarkCity: string;
+  funFact: string;
+  wikiTitle: string;
+  wikiLang: Lang;
+  foodName: string;
+  extras: { emoji: string; text: string }[];
+};
 
 /** Above this, a caption is not "one punchy line" / "2 to 3 sentences": something leaked. */
 const MAX_WORDS: Record<Style, number> = { short: 30, rich: 120 };
@@ -311,60 +395,181 @@ export function cleanCaption(raw: string, style: Style, emoji = false): string |
   return last ? `${cleaned} ${last}` : cleaned;
 }
 
+const LINK = /:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|org|net|fr|io|info|eu)\b/i;
+const NOTHING = /^(?:none|null|n\/a|unknown|aucune?|inconnue?|rien)\.?$/i;
+/** Emoji of the lines the server builds: an extra can't pass for one of them. */
+const RESERVED = ["📍", "🧐", "📜", "🍽"];
+
+/** A field as plain text on one line; "" if it is missing, too long, or contains a link. */
+function field(value: unknown, maxChars: number): string {
+  if (typeof value !== "string" || /[\r\n]/.test(value.trim())) return "";
+  const text = splitEmoji(value).text.replace(/\*\*|[*`]/g, "").replace(/\s+/g, " ").trim();
+  return text.length > maxChars || LINK.test(text) || NOTHING.test(text) ? "" : text;
+}
+
+function cleanDetails(raw: Record<string, unknown>, lang: Lang): Details {
+  const extras: Details["extras"] = [];
+  for (const item of Array.isArray(raw.extras) ? (raw.extras as ({ emoji?: unknown; text?: unknown } | null)[]) : []) {
+    const text = field(item?.text, 160);
+    const mark = splitEmoji(typeof item?.emoji === "string" ? item.emoji.trim() : "");
+    const emoji = mark.emoji[0];
+    if (!text || !emoji || mark.emoji.length > 1 || mark.text || RESERVED.includes(emoji.replace("\uFE0F", ""))) continue;
+    if (extras.some((e) => e.emoji === emoji)) continue; // a line is recognized by its emoji
+    extras.push({ emoji, text });
+  }
+  return {
+    landmarkName: field(raw.landmark_name, 100),
+    landmarkCity: field(raw.landmark_city, 60),
+    funFact: field(raw.fun_fact, 240),
+    wikiTitle: field(raw.wiki_title, 150),
+    wikiLang: raw.wiki_lang === "fr" || raw.wiki_lang === "en" ? raw.wiki_lang : lang,
+    foodName: field(raw.food_name, 80),
+    extras,
+  };
+}
+
 /** The caption from a structured response, or null if it is missing, malformed or fails cleanCaption. */
-function captionOf(text: string, style: Style, emoji: boolean): string | null {
+function captionOf(raw: Record<string, unknown>, style: Style, emoji: boolean): string | null {
+  return typeof raw.caption === "string" ? cleanCaption(raw.caption, style, emoji) : null;
+}
+
+/** The JSON object in the response ({} if malformed). */
+function parseObject(text: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(text);
-    const caption = (parsed as { caption?: unknown } | null)?.caption;
-    return typeof caption === "string" ? cleanCaption(caption, style, emoji) : null;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   } catch {
-    return null;
+    return {};
   }
 }
 
-export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<string> {
+/** One call with the photo: the text of the answer. `what` names what is missing in the errors. */
+async function ask(client: Anthropic, model: string, system: string, format: object, imageBase64: string, text: string, what: string): Promise<string> {
+  const response = await client.messages.create({
+    model,
+    max_tokens: MAX_TOKENS,
+    system,
+    output_config: { format: format as typeof CAPTION_FORMAT },
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: imageBase64 } },
+          { type: "text", text },
+        ],
+      },
+    ],
+  });
+  // Checked before parsing: a refusal or a cut-off answer doesn't follow the schema
+  if (response.stop_reason === "refusal") {
+    const category = response.stop_details?.category;
+    throw new Error(`the model declined to caption this photo (refusal${category ? `: ${category}` : ""})`);
+  }
+  const answer = response.content
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("")
+    .trim();
+  if (!answer || response.stop_reason === "max_tokens") {
+    throw new Error(`no ${what} in the response (stop_reason: ${response.stop_reason})`);
+  }
+  return answer;
+}
+
+export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<{ caption: string; details: Details }> {
   const emoji = input.emoji ?? false;
   let problem = "";
   // One retry when the caption isn't a single clean line, or lacks its emoji (the model's output varies between calls)
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const response = await client.messages.create({
-      model,
-      max_tokens: MAX_TOKENS,
-      system: systemPrompt(
-        input.lang,
-        input.style,
-        input.tones,
-        input.examples,
-        Boolean(input.people?.length),
-        Boolean(input.place?.name),
-        emoji,
-      ),
-      output_config: { format: CAPTION_FORMAT },
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: input.imageBase64 } },
-            { type: "text", text: userText(input) },
-          ],
-        },
-      ],
-    });
-    // Checked before parsing: a refusal or a cut-off answer doesn't follow the schema
-    if (response.stop_reason === "refusal") {
-      const category = response.stop_details?.category;
-      throw new Error(`the model declined to caption this photo (refusal${category ? `: ${category}` : ""})`);
-    }
-    const text = response.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("")
-      .trim();
-    if (!text || response.stop_reason === "max_tokens") {
-      throw new Error(`no caption in the response (stop_reason: ${response.stop_reason})`);
-    }
-    const caption = captionOf(text, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)), emoji);
-    if (caption && (!emoji || splitEmoji(caption).emoji.length === 1)) return caption;
+    const system = systemPrompt(
+      input.lang,
+      input.style,
+      input.tones,
+      input.examples,
+      Boolean(input.people?.length),
+      Boolean(input.place?.name),
+      emoji,
+      input.withDetails,
+    );
+    const format = input.withDetails ? DETAILS_FORMAT : CAPTION_FORMAT;
+    const text = await ask(client, model, system, format, input.imageBase64, userText(input), "caption");
+    const raw = parseObject(text);
+    const caption = captionOf(raw, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)), emoji);
+    if (caption && (!emoji || splitEmoji(caption).emoji.length === 1)) return { caption, details: cleanDetails(raw, input.lang) };
     problem = caption ? "the caption had no emoji" : "the caption was not a single short line";
   }
   throw new Error(`${problem}, even after a retry`);
+}
+
+export type ProposeInput = ContextInput & {
+  imageBase64: string;
+  /** Earlier proposals for this line. */
+  avoid: string[];
+  /** The other lines under the caption. */
+  others: string[];
+};
+
+/** The fields Claude fills in for each kind of line. */
+const LINE_FIELDS = {
+  place: ["landmark_name", "landmark_city"],
+  fact: ["fun_fact"],
+  wiki: ["wiki_title", "wiki_lang", "landmark_name", "landmark_city"],
+  recipe: ["food_name"],
+  extra: ["extras"],
+} as const satisfies Record<InfoLine["kind"], readonly (keyof typeof DETAILS_FORMAT.schema.properties)[]>;
+
+const LINE_TEXT: Record<Lang, Record<InfoLine["kind"], string>> = {
+  fr: {
+    place:
+      "un autre monument, lieu célèbre ou œuvre connue, visible sur la photo ou tout près (landmark_name), et sa ville (landmark_city). " +
+      "Une rue seulement si elle est très connue, comme les Champs-Élysées ; jamais une rue ordinaire",
+    fact: "une autre anecdote (fun_fact) : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu ou le sujet, jamais sur les personnes",
+    wiki:
+      "un autre article Wikipédia utile sur ce qu'on voit ou sur le lieu : son titre exact (wiki_title) et sa langue (wiki_lang, de préférence fr), jamais sur une personne présente. " +
+      "Si c'est l'article d'un monument, donne aussi son nom et sa ville",
+    recipe: "un autre plat visible sur la photo, ou un autre nom plus précis du même plat (food_name), en français",
+    extra: "une autre ligne utile (un seul élément dans extras : un emoji et un texte court), sur un sujet que les autres lignes ne couvrent pas",
+  },
+  en: {
+    place:
+      "another landmark, monument or famous artwork, visible in the photo or right next to it (landmark_name), and its city (landmark_city). " +
+      "A street only if it is world-famous, like the Champs-Élysées; never an ordinary street",
+    fact: "another fun fact (fun_fact): one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place or the subject, never about the people",
+    wiki:
+      "another useful Wikipedia article about what the photo shows or about the place: its exact title (wiki_title) and language (wiki_lang, preferably en), never about a person in the photo. " +
+      "If it is a landmark's article, also give the landmark's name and city",
+    recipe: "another dish visible in the photo, or another more precise name for the same dish (food_name), in English",
+    extra: "another useful line (a single item in extras: one emoji and a short text), on a subject the other lines don't cover",
+  },
+};
+
+/** Another proposal for one line under the caption. Its field is empty when Claude has nothing else it is sure of. */
+export async function proposeLine(client: Anthropic, model: string, kind: InfoLine["kind"], input: ProposeInput): Promise<Details> {
+  const { lang } = input;
+  const fields = LINE_FIELDS[kind];
+  const { properties } = DETAILS_FORMAT.schema;
+  const format = {
+    type: "json_schema",
+    schema: {
+      type: "object",
+      properties: Object.fromEntries(fields.map((f) => [f, properties[f]])),
+      required: fields,
+      additionalProperties: false,
+    },
+  };
+  const list = (title: string, values: string[]) => (values.length > 0 ? [`${title}\n${values.map((v) => `- ${v}`).join("\n")}`] : []);
+  const system =
+    lang === "en"
+      ? `You suggest one line of information to go under a photo's caption. Find ${LINE_TEXT.en[kind]}. ` +
+        'Answer only if you are sure; otherwise leave the fields empty ("" or []). Nothing is better than something wrong. ' +
+        "Never repeat an earlier proposal, even reworded. Never write a URL or a web address: the app builds the links."
+      : `Tu proposes une ligne d'information à mettre sous la légende d'une photo. Trouve ${LINE_TEXT.fr[kind]}. ` +
+        'Réponds seulement si tu es sûr de toi ; sinon laisse les champs vides ("" ou []). Mieux vaut rien qu\'une erreur. ' +
+        "Ne répète jamais une proposition déjà faite, même reformulée. N'écris jamais d'URL ni d'adresse web : c'est l'application qui construit les liens.";
+  const text = [
+    ...contextLines(input),
+    ...list(lang === "en" ? "Other lines under the caption:" : "Autres lignes sous la légende :", input.others),
+    ...list(lang === "en" ? "Already proposed, to avoid:" : "Déjà proposé, à éviter :", input.avoid),
+    lang === "en" ? "Propose something else for this photo." : "Propose autre chose pour cette photo.",
+  ].join("\n");
+  return cleanDetails(parseObject(await ask(client, model, system, format, input.imageBase64, text, "proposal")), lang);
 }

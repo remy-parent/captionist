@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import type { DraftDto, DraftPatch } from "../../shared/types.js";
+import { settleText } from "../../shared/lines.js";
+import { cleanPlace, type DraftDto, type DraftPatch } from "../../shared/types.js";
 import { commitApproved, undoWritten } from "../drafts-service.js";
 import { countExamples, recordEdit } from "../examples.js";
 import { currentSession } from "../session.js";
@@ -13,7 +14,19 @@ draftRoutes.post("/draft", async (c) => {
   const current = getDraft(body.id);
   if (!current) return c.json({ error: "Unknown draft." }, 404);
   const patch: Partial<DraftDto> = {};
-  if (typeof body.caption === "string") patch.caption = body.caption;
+  if (typeof body.caption === "string") {
+    // The checked lines are part of the text: work out which are still there, and the links of renamed ones
+    const { text, lines } = settleText(body.caption, current.lines ?? [], current.lang ?? "fr");
+    patch.caption = text;
+    if (lines.length > 0) patch.lines = lines;
+    // A place typed in the 📍 line is the owner's: later captions use it instead of GPS
+    const place = lines.find((l) => l.kind === "place");
+    const before = current.lines?.find((l) => l.kind === "place");
+    if (place?.on && (place.text !== before?.text || place.url !== before?.url) && cleanPlace(place.text)) {
+      patch.place = cleanPlace(place.text);
+      patch.placeSource = "owner";
+    }
+  }
   if (typeof body.photoContext === "string") patch.photoContext = body.photoContext;
   if (body.status === "draft" || body.status === "approved" || body.status === "skipped") patch.status = body.status;
   // Text edited after writing: it will have to be written to Photos again

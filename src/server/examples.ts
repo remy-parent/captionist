@@ -3,6 +3,7 @@
 // so Claude imitates the user's voice. The 10 most recent are kept.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { captionOnly } from "../shared/lines.js";
 import { DEFAULT_TONES, type DraftDto, type Lang, type StyleExample, type Tone } from "../shared/types.js";
 import { DATA_DIR } from "./store.js";
 
@@ -50,13 +51,15 @@ export function sameText(a: string, b: string): boolean {
 export async function recordEdit(photoId: string, draft: DraftDto): Promise<void> {
   const original = draft.generatedCaption;
   if (!original || !draft.lang) return;
+  // The lines under the caption aren't the user's style
+  const edited = captionOnly(draft.caption, draft.lines);
   const index = examples.findIndex((e) => e.photoId === photoId && e.original === original);
   const existing = index >= 0 ? examples.splice(index, 1)[0] : undefined;
-  if (!sameText(draft.caption, original)) {
+  if (!sameText(edited, original)) {
     examples.push({
       photoId,
       original,
-      edited: draft.caption.trim(),
+      edited,
       tones: draft.tones?.length ? draft.tones : DEFAULT_TONES,
       lang: draft.lang,
       savedAt: new Date().toISOString(),

@@ -71,7 +71,7 @@ async function main(): Promise<void> {
     await mapPool(todo, concurrency, async (photo, i) => {
       try {
         const { fullPath } = await prepareImage(photo, workDir, i, false);
-        const caption = await describeImage(client, model, {
+        const { caption } = await describeImage(client, model, {
           imageBase64: (await readFile(fullPath)).toString("base64"),
           lang,
           style,

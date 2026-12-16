@@ -29,8 +29,24 @@ export function normalizeTones(value: unknown): Tone[] {
   return TONES.filter((t) => list.includes(t));
 }
 
+/** A proposal for a line under the caption: "📍 Monaco : https://…". Links are built by the app, never by Claude. */
+export type InfoLine = {
+  kind: "place" | "fact" | "wiki" | "recipe" | "extra";
+  emoji: string;
+  /** Empty when the line is only a link (Wikipedia). */
+  text: string;
+  url?: string;
+  /** Checked: the line is in the caption text. */
+  on: boolean;
+  /** Earlier proposals replaced with "Propose another": Claude avoids them. */
+  tried?: string[];
+};
+
 export type DraftDto = {
+  /** The whole text, checked lines included: written to Photos and copied as is. */
   caption: string;
+  /** Lines proposed under the caption, in order (missing in older drafts = none). */
+  lines?: InfoLine[];
   status: DraftStatus;
   /** Context entered for this photo at generation time. */
   photoContext?: string;
@@ -38,15 +54,15 @@ export type DraftDto = {
   tones?: Tone[];
   /** Whether the caption was asked to end with one emoji (missing in older drafts = off). */
   emoji?: boolean;
-  /** Claude's caption as generated, before any edit by the user (used to learn from rewrites). */
+  /** Claude's caption as generated, without the lines, before any edit by the user (used to learn from rewrites). */
   generatedCaption?: string;
   /** Language the caption was generated in. */
   lang?: Lang;
   /** Names of the people in the photo the caption was written with (from Photos, edited by the user). */
   people?: string[];
-  /** Place sent with the caption ("" = none). */
+  /** Place the caption was written with, or the one typed in the 📍 line ("" = none). */
   place?: string;
-  /** "gps": found from the photo's coordinates (OpenStreetMap). "owner": typed or cleared by the user, kept over GPS. */
+  /** "gps": found from the photo's coordinates (OpenStreetMap). "owner": typed by the user, kept over GPS. */
   placeSource?: "gps" | "owner";
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
@@ -131,7 +147,7 @@ export type GenerateRequest = {
   lang: Lang;
   /** General tones, used for every photo without its own entry in perPhotoTones. At least one. */
   tones: Tone[];
-  /** General emoji choice: on = exactly one emoji at the end, off (default) = none. */
+  /** General emoji choice: on = exactly one emoji at the end, off or missing = none. */
   emoji?: boolean;
   perPhoto: Record<string, string>;
   /** Tones chosen for one photo on the review screen (key = photo id). */
@@ -140,8 +156,6 @@ export type GenerateRequest = {
   perPhotoEmoji?: Record<string, boolean>;
   /** Names of the people in each photo, as edited by the user (key = photo id). Default: names from Photos. */
   perPhotoPeople?: Record<string, string[]>;
-  /** Place of a photo typed by the user (key = photo id; "" = no place). Wins over the place found from GPS. */
-  perPhotoPlace?: Record<string, string>;
   /** User feedback for regeneration (key = photo id). */
   feedback?: Record<string, string>;
 };
@@ -157,6 +171,11 @@ export type DraftPatch = {
   status?: DraftStatus;
   photoContext?: string;
 };
+
+/** "Propose another" for one line of a draft. */
+export type RefreshLineRequest = { id: string; index: number; includeMeta: boolean; globalContext: string };
+/** `found` is false when there is nothing else to propose (the draft is then unchanged). */
+export type RefreshLineResponse = { draft: DraftDto; found: boolean };
 
 export type CommitResult = { id: string; ok: boolean; error?: string };
 export type CommitResponse = { results: CommitResult[]; photos: PhotoDto[] };

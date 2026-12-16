@@ -158,7 +158,7 @@ textarea:disabled { background: var(--bg); }
 .done-actions, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .done-actions { border-top: 1px solid var(--line); padding-top: 16px; }
 .copy-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.copyable { cursor: copy; border-radius: 6px; }
+.copyable { cursor: copy; border-radius: 6px; white-space: pre-line; overflow-wrap: anywhere; }
 .copyable:hover { color: var(--ink); background: var(--bg); }
 /* Off-screen but selectable (unlike display: none), for the ⌘C fallback of "Copy all" */
 .copy-buffer { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
@@ -180,6 +180,23 @@ textarea:disabled { background: var(--bg); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 
+/* Optional lines under a caption */
+.lines { border: 0; padding: 0; margin: 0; min-width: 0; }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+.line .check { min-height: 32px; gap: 8px; }
+.line .check input { flex: none; }
+.line a { color: var(--accent-ink); }
+.refresh {
+  border: 0; background: none; color: inherit; cursor: pointer; padding: 0;
+  width: 32px; height: 32px; border-radius: 999px; font-size: 18px; line-height: 1;
+}
+.refresh:hover:not(:disabled) { background: var(--bg); }
+.refresh:focus-visible { outline: 2px solid var(--accent); }
+.refresh:disabled { cursor: default; }
+.refresh-icon { display: inline-block; }
+.refresh-icon.spinning { animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .refresh-icon.spinning { animation-duration: 3s; } }
+
 /* People in a photo */
 .people { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .person { display: inline-flex; align-items: center; gap: 4px; }
@@ -190,10 +207,6 @@ textarea:disabled { background: var(--bg); }
 .chip-x:focus-visible { outline: 2px solid var(--accent); }
 .person-input {
   width: 140px; padding: 4px 10px; border: 1px solid var(--ctl); border-radius: 999px;
-  background: var(--surface); font: inherit; font-size: 12px;
-}
-.place-input {
-  flex: 1; min-width: 180px; padding: 4px 10px; border: 1px solid var(--ctl); border-radius: 999px;
   background: var(--surface); font: inherit; font-size: 12px;
 }
 .relations { display: flex; flex-direction: column; gap: 6px; }

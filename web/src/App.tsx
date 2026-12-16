@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errMsg } from "../../src/shared/errors";
+import { settleText, toggleLine, type TextAndLines } from "../../src/shared/lines";
 import {
   DEFAULT_TONES,
   type ConfigResponse,
@@ -20,7 +21,7 @@ import { Header, LoadingPanel, type Step } from "./ui";
 /** After this long, the loading panel suggests why Photos may be slow. */
 const SLOW_LOAD_MS = 20_000;
 
-const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: DEFAULT_TONES, emoji: false };
+const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: DEFAULT_TONES, emoji: true };
 
 type Busy = "load" | "generate" | "commit" | "undo" | null;
 
@@ -40,10 +41,10 @@ export default function App() {
   const [peopleInfo, setPeopleInfo] = useState<PeopleInfo>({ source: "off", known: [] });
   /** Names of the people in each photo as edited by the user (default: the draft's, then Photos'). */
   const [perPhotoPeople, setPerPhotoPeople] = useState<Record<string, string[]>>({});
-  /** Places typed by the user since loading (they win over GPS; the server remembers them in the draft). */
-  const [perPhotoPlace, setPerPhotoPlace] = useState<Record<string, string>>({});
   const [loadProgress, setLoadProgress] = useState<SelectionProgress | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
+  /** Draft edits are saved one after the other, and before anything that uses the saved text. */
+  const saving = useRef<Promise<void>>(Promise.resolve());
 
   // Replaces the photo list and restores the contexts of existing drafts
   const adopt = useCallback((list: PhotoDto[]) => {
@@ -153,10 +154,9 @@ export default function App() {
     try {
       const people: Record<string, string[]> = {};
       for (const p of photos) if (ids.includes(p.id)) people[p.id] = peopleOf(p);
-      const places: Record<string, string> = {};
-      for (const id of ids) if (perPhotoPlace[id] !== undefined) places[id] = perPhotoPlace[id];
+      await saving.current;
       await api.generate(
-        { ids, ...settings, perPhoto, perPhotoTones, perPhotoEmoji, perPhotoPeople: people, perPhotoPlace: places, feedback: opts.feedback },
+        { ids, ...settings, perPhoto, perPhotoTones, perPhotoEmoji, perPhotoPeople: people, feedback: opts.feedback },
         (event) => {
           if (event.type === "draft") {
             setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
@@ -185,14 +185,17 @@ export default function App() {
   const patchLocal = (id: string, patch: Partial<DraftDto>) =>
     setPhotos((ps) => ps.map((p) => (p.id === id && p.draft ? { ...p, draft: { ...p.draft, ...patch } } : p)));
 
-  async function updateDraft(id: string, patch: Omit<DraftPatch, "id">) {
+  function updateDraft(id: string, patch: Omit<DraftPatch, "id">): Promise<void> {
     patchLocal(id, patch);
-    try {
-      const r = await api.saveDraft({ id, ...patch });
-      setExamples(r.examples);
-    } catch (e) {
-      setBanner(errMsg(e));
-    }
+    saving.current = saving.current.then(async () => {
+      try {
+        const r = await api.saveDraft({ id, ...patch });
+        setExamples(r.examples);
+      } catch (e) {
+        setBanner(errMsg(e));
+      }
+    });
+    return saving.current;
   }
 
   const draftOf = (id: string) => photos.find((p) => p.id === id)?.draft ?? null;
@@ -209,10 +212,47 @@ export default function App() {
     void updateDraft(id, { status: draft.status === "skipped" ? "draft" : "skipped" });
   }
 
+  /** Shows the new text and lines at once, and saves the text (the server works out the same lines from it). */
+  function saveText(id: string, { text, lines }: TextAndLines) {
+    patchLocal(id, { lines });
+    // Text edited after writing: it will have to be written to Photos again
+    void updateDraft(id, draftOf(id)?.status === "written" ? { caption: text, status: "approved" } : { caption: text });
+  }
+
   function editCaption(id: string, caption: string) {
     const draft = draftOf(id);
-    // Text edited after writing: it will have to be written to Photos again
-    void updateDraft(id, draft?.status === "written" ? { caption, status: "approved" } : { caption });
+    if (draft) saveText(id, settleText(caption, draft.lines ?? [], draft.lang ?? "fr"));
+  }
+
+  /** `text`: what the caption box shows, saved or not. */
+  function checkLine(id: string, text: string, index: number, on: boolean) {
+    const draft = draftOf(id);
+    const line = draft?.lines?.[index];
+    if (!draft || !line) return;
+    const settled = settleText(text, draft.lines ?? [], draft.lang ?? "fr");
+    // Settling can add a typed 📍 line before the others
+    const shift = settled.lines.length - (draft.lines?.length ?? 0);
+    saveText(id, toggleLine(settled.text, settled.lines, index + shift, on));
+  }
+
+  /** Another proposal for one line. Returns a message when the line stays as it is. */
+  async function refreshLine(id: string, index: number): Promise<string | null> {
+    try {
+      await saving.current;
+      const r = await api.refreshLine({ id, index, includeMeta: settings.includeMeta, globalContext: settings.globalContext });
+      if (!r.found) return "Nothing else to propose.";
+      setPhotos((ps) =>
+        ps.map((p) => {
+          if (p.id !== id || !p.draft) return p;
+          const { caption, lines } = r.draft;
+          const status = p.draft.status === "written" ? r.draft.status : p.draft.status;
+          return { ...p, draft: { ...p.draft, caption, lines, status } };
+        }),
+      );
+      return null;
+    } catch (e) {
+      return errMsg(e);
+    }
   }
 
   function approveAll() {
@@ -232,6 +272,7 @@ export default function App() {
     setBusy("commit");
     setBanner(null);
     try {
+      await saving.current;
       const r = await api.commit();
       setPhotos(r.photos);
       const failed = r.results.filter((x) => !x.ok);
@@ -318,13 +359,13 @@ export default function App() {
           onToggleApprove={toggleApprove}
           onToggleSkip={toggleSkip}
           onCaption={editCaption}
+          onLine={checkLine}
+          onRefreshLine={refreshLine}
           generalTones={settings.tones}
           generalEmoji={settings.emoji}
           knownPeople={peopleInfo.known}
           peopleOf={peopleOf}
           onPeople={(id, names) => setPerPhotoPeople((cur) => ({ ...cur, [id]: names }))}
-          placeOf={(p) => perPhotoPlace[p.id] ?? p.draft?.place ?? ""}
-          onPlace={(id, place) => setPerPhotoPlace((cur) => ({ ...cur, [id]: place }))}
           onRegenerate={(id, feedback) =>
             void generate([id], { feedback: feedback.trim() ? { [id]: feedback.trim() } : undefined, keepChoices: true })
           }

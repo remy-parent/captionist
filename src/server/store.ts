@@ -3,6 +3,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { upgradeDraft } from "../shared/lines.js";
 import type { DraftDto } from "../shared/types.js";
 
 const FILE = process.env.CAPTIONIST_DRAFTS ?? join(homedir(), ".captionist", "drafts.json");
@@ -14,7 +15,8 @@ let queue: Promise<void> = Promise.resolve();
 
 export async function loadDrafts(): Promise<void> {
   try {
-    drafts = JSON.parse(await readFile(FILE, "utf8")) as Record<string, DraftDto>;
+    const saved = JSON.parse(await readFile(FILE, "utf8")) as Record<string, DraftDto>;
+    drafts = Object.fromEntries(Object.entries(saved).map(([id, draft]) => [id, upgradeDraft(draft)]));
   } catch {
     drafts = {};
   }

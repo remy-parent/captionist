@@ -8,6 +8,8 @@ import type {
   GenerateRequest,
   PhotosResponse,
   Profile,
+  RefreshLineRequest,
+  RefreshLineResponse,
   SelectionProgress,
 } from "../../src/shared/types";
 
@@ -67,6 +69,8 @@ export const api = {
   selectionProgress: () => get<SelectionProgress>("/api/selection/progress"),
   /** `examples`: number of style examples saved after this edit. */
   saveDraft: (patch: DraftPatch) => post<{ draft: DraftDto; examples: number }>("/api/draft", patch),
+  /** "Propose another" for one line under a caption. */
+  refreshLine: (req: RefreshLineRequest) => post<RefreshLineResponse>("/api/line", req),
   examples: () => get<ExamplesResponse>("/api/examples"),
   clearExamples: () => post<ExamplesResponse>("/api/examples/clear"),
   commit: (ids?: string[]) => post<CommitResponse>("/api/commit", { ids }),

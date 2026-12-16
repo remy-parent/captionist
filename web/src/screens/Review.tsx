@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PhotoDto, Tone } from "../../../src/shared/types";
-import { formatMeta, PeopleEditor, PlaceEditor, StatusChip, Thumb, ToneChecks } from "../ui";
+import { formatMeta, PeopleEditor, StatusChip, Thumb, ToneChecks } from "../ui";
 
 type Props = {
   photos: PhotoDto[];
@@ -10,6 +10,10 @@ type Props = {
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
   onCaption: (id: string, text: string) => void;
+  /** Adds one line to the text shown in the caption box, or removes it; doesn't regenerate. */
+  onLine: (id: string, text: string, index: number, on: boolean) => void;
+  /** Another proposal for one line. Resolves to a message when the line stays as it is. */
+  onRefreshLine: (id: string, index: number) => Promise<string | null>;
   /** Empty feedback = plain regeneration. */
   onRegenerate: (id: string, feedback: string) => void;
   /** Tones checked when a photo has no draft of its own yet. */
@@ -24,10 +28,6 @@ type Props = {
   peopleOf: (photo: PhotoDto) => string[];
   /** Edits the names of one photo; used at its next (re)generation. */
   onPeople: (id: string, names: string[]) => void;
-  /** The place for a photo: typed by the user, else the one its caption was written with. */
-  placeOf: (photo: PhotoDto) => string;
-  /** Edits the place of one photo; used at its next (re)generation. */
-  onPlace: (id: string, place: string) => void;
   onApproveAll: () => void;
   onCommit: () => void;
 };
@@ -68,6 +68,8 @@ export function Review(p: Props) {
           onToggleApprove={p.onToggleApprove}
           onToggleSkip={p.onToggleSkip}
           onCaption={p.onCaption}
+          onLine={p.onLine}
+          onRefreshLine={p.onRefreshLine}
           onRegenerate={p.onRegenerate}
           generalTones={p.generalTones}
           onTones={p.onTones}
@@ -76,8 +78,6 @@ export function Review(p: Props) {
           knownPeople={p.knownPeople}
           people={p.peopleOf(photo)}
           onPeople={p.onPeople}
-          place={p.placeOf(photo)}
-          onPlace={p.onPlace}
         />
       ))}
     </main>
@@ -91,6 +91,8 @@ type RowProps = {
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
   onCaption: (id: string, text: string) => void;
+  onLine: (id: string, text: string, index: number, on: boolean) => void;
+  onRefreshLine: (id: string, index: number) => Promise<string | null>;
   onRegenerate: (id: string, feedback: string) => void;
   generalTones: Tone[];
   onTones: (id: string, tones: Tone[]) => void;
@@ -99,8 +101,6 @@ type RowProps = {
   knownPeople: string[];
   people: string[];
   onPeople: (id: string, names: string[]) => void;
-  place: string;
-  onPlace: (id: string, place: string) => void;
 };
 
 function Row({
@@ -110,6 +110,8 @@ function Row({
   onToggleApprove,
   onToggleSkip,
   onCaption,
+  onLine,
+  onRefreshLine,
   onRegenerate,
   generalTones,
   onTones,
@@ -118,8 +120,6 @@ function Row({
   knownPeople,
   people,
   onPeople,
-  place,
-  onPlace,
 }: RowProps) {
   const draft = photo.draft;
   // The tones the current caption was written with (drafts saved before tones existed: funny)
@@ -127,12 +127,21 @@ function Row({
   const emoji = draft ? (draft.emoji ?? false) : generalEmoji;
   // Names edited since this caption was written: they only apply after regenerating
   const peopleChanged = Boolean(draft) && people.join("\n") !== (draft?.people ?? photo.people).join("\n");
-  const placeChanged = Boolean(draft) && place !== (draft?.place ?? "");
-  // Photos without GPS show the place only if one was given
-  const showPlace = !photo.error && (photo.location !== null || place !== "" || draft?.placeSource === "owner");
   const [text, setText] = useState(draft?.caption ?? "");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
+  /** The line being replaced by another proposal. */
+  const [refreshing, setRefreshing] = useState<number | null>(null);
+  const [lineMessage, setLineMessage] = useState<{ index: number; text: string } | null>(null);
+  const locked = generating || refreshing !== null;
+
+  async function refresh(index: number) {
+    setRefreshing(index);
+    setLineMessage(null);
+    const message = await onRefreshLine(photo.id, index);
+    setRefreshing(null);
+    if (message) setLineMessage({ index, text: message });
+  }
 
   // A regeneration replaces the local text
   useEffect(() => {
@@ -164,7 +173,7 @@ function Row({
                 type="button"
                 className="btn"
                 aria-expanded={feedbackOpen}
-                disabled={generating}
+                disabled={locked}
                 onClick={() => setFeedbackOpen((open) => !open)}
               >
                 Regenerate
@@ -184,9 +193,11 @@ function Row({
         {draft ? (
           <textarea
             className="caption"
-            rows={2}
+            // Links usually wrap onto a second row
+            rows={Math.max(2, text.split("\n").reduce((n, row) => n + (row.length > 90 ? 2 : 1), 0))}
             aria-label={`Caption for ${photo.filename}`}
             value={text}
+            disabled={refreshing !== null}
             onChange={(e) => setText(e.target.value)}
             onBlur={() => text !== draft.caption && onCaption(photo.id, text)}
           />
@@ -214,42 +225,61 @@ function Row({
           </div>
         )}
 
+        {draft?.lines?.length ? (
+          <fieldset className="lines" disabled={locked}>
+            <legend className="muted small">Lines in the caption: check to add, uncheck to remove</legend>
+            {draft.lines.map((line, i) => (
+              <div key={i} className="line">
+                <label className="check">
+                  <input type="checkbox" checked={line.on} onChange={(e) => onLine(photo.id, text, i, e.target.checked)} />
+                  <span>
+                    {line.emoji} {line.text || "Wikipedia"}
+                  </span>
+                </label>
+                {line.url ? (
+                  <a className="small" href={line.url} target="_blank" rel="noreferrer">
+                    Open link
+                  </a>
+                ) : null}
+                <button type="button" className="refresh" aria-label="Propose another" title="Propose another" onClick={() => void refresh(i)}>
+                  <span className={refreshing === i ? "refresh-icon spinning" : "refresh-icon"} aria-hidden="true">
+                    ↻
+                  </span>
+                </button>
+                <span className="muted small" role="status">
+                  {refreshing === i ? "Looking for another…" : lineMessage?.index === i ? lineMessage.text : ""}
+                </span>
+              </div>
+            ))}
+          </fieldset>
+        ) : null}
+
         {!photo.error ? (
           <ToneChecks
             legend="Tones"
             compact
             value={tones}
-            disabled={generating}
+            disabled={locked}
             onChange={(next) => onTones(photo.id, next)}
           />
         ) : null}
         {!photo.error ? (
           <div className="tones-compact">
             <label className="check">
-              <input type="checkbox" checked={emoji} disabled={generating} onChange={(e) => onEmoji(photo.id, e.target.checked)} />
+              <input type="checkbox" checked={emoji} disabled={locked} onChange={(e) => onEmoji(photo.id, e.target.checked)} />
               Emoji
             </label>
           </div>
         ) : null}
 
         {!photo.error ? (
-          <PeopleEditor names={people} known={knownPeople} disabled={generating} onChange={(names) => onPeople(photo.id, names)} />
+          <PeopleEditor names={people} known={knownPeople} disabled={locked} onChange={(names) => onPeople(photo.id, names)} />
         ) : null}
-        {showPlace ? (
-          <PlaceEditor
-            value={place}
-            fromGps={!placeChanged && draft?.placeSource === "gps"}
-            disabled={generating}
-            onChange={(next) => onPlace(photo.id, next)}
-          />
-        ) : null}
-        {peopleChanged || placeChanged ? (
+        {peopleChanged ? (
           <div className="people">
-            <span className="muted small">
-              {peopleChanged && placeChanged ? "Names and place" : peopleChanged ? "Names" : "Place"} changed since this caption was written.
-            </span>
-            <button type="button" className="btn btn-tint" disabled={generating} onClick={() => onRegenerate(photo.id, "")}>
-              Regenerate with {peopleChanged && placeChanged ? "these names and place" : peopleChanged ? "these names" : "this place"}
+            <span className="muted small">Names changed since this caption was written.</span>
+            <button type="button" className="btn btn-tint" disabled={locked} onClick={() => onRegenerate(photo.id, "")}>
+              Regenerate with these names
             </button>
           </div>
         ) : null}
@@ -268,7 +298,7 @@ function Row({
             <button
               type="button"
               className="btn btn-tint"
-              disabled={generating}
+              disabled={locked}
               onClick={() => {
                 // The local (possibly edited) text is saved before regenerating
                 if (text !== draft.caption) onCaption(photo.id, text);

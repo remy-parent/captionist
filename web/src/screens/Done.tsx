@@ -59,7 +59,8 @@ export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
   const { state, copy, label } = useCopy();
   const captionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const allRef = useRef<HTMLTextAreaElement>(null);
-  const allText = written.map((p) => p.draft?.caption ?? "").join("\n");
+  // Captions can have several lines: a blank line separates the photos
+  const allText = written.map((p) => p.draft?.caption ?? "").join("\n\n");
   const copyOne = (p: PhotoDto) => void copy(p.id, p.draft?.caption ?? "", captionRefs.current[p.id] ?? null);
 
   return (
@@ -85,7 +86,7 @@ export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
               <button type="button" className="btn" onClick={() => void copy("all", allText, allRef.current)}>
                 {label("all", `Copy all (${n})`)}
               </button>
-              <span className="muted small">One caption per line. Click a caption to copy it.</span>
+              <span className="muted small">A blank line separates the photos. Click a caption to copy it.</span>
               {/* Holds every caption so it can be selected for ⌘C if the clipboard API is refused */}
               <textarea ref={allRef} className="copy-buffer" readOnly tabIndex={-1} aria-hidden="true" value={allText} />
             </div>

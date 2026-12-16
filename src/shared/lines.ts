@@ -1,0 +1,154 @@
+// The optional lines under a caption, kept in step with the text of the caption box. The text is what gets
+// written and copied, as is; the lines only remember the proposals and whether each one is in the text.
+// Used by the server and the review screen, so that both always agree. No Node imports.
+import type { InfoLine, Lang } from "./types.js";
+
+/** Also encodes the characters that can cut a link short in plain text. */
+export const encodeQuery = (s: string): string =>
+  encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+/** Always a search by name: a photo's position never goes into a link. */
+export const mapsUrl = (name: string): string => `https://www.google.com/maps/search/?api=1&query=${encodeQuery(name)}`;
+export const recipeUrl = (food: string, lang: Lang): string =>
+  `https://www.google.com/search?q=${encodeQuery(lang === "en" ? `${food} recipe` : `recette ${food}`)}`;
+
+const body = (l: Pick<InfoLine, "text" | "url">): string => [l.text, l.url].filter(Boolean).join(" : ");
+export const formatLine = (l: InfoLine): string => `${l.emoji} ${body(l)}`;
+
+/** The caption followed by its checked lines. */
+export const composeText = (caption: string, lines: InfoLine[]): string =>
+  [caption, ...lines.filter((l) => l.on).map(formatLine)].join("\n");
+
+const PLACE = "📍";
+const BUILT_IN = [PLACE, "🧐", "📜", "🍽️"];
+
+/** What follows `emoji` at the start of a row; null if the row starts with something else. */
+function afterEmoji(row: string, emoji: string): string | null {
+  // With or without the invisible "show as emoji" character (U+FE0F), which some keyboards leave out
+  const start = [emoji, emoji.replace(/\uFE0F/g, "")].find((e) => row.trimStart().startsWith(e));
+  if (start === undefined) return null;
+  const rest = row.trim().slice(start.length).replace(/^\uFE0F/, "");
+  return /^[\u200D\u{1F3FB}-\u{1F3FF}]/u.test(rest) ? null : rest.trim(); // part of a longer emoji
+}
+
+/** "Nice : https://…" → name and link. */
+function parseBody(rest: string): { text: string; url?: string } {
+  const m = /^(.*?)[\s:]*(https?:\/\/\S+)$/.exec(rest);
+  return m ? { text: m[1] ?? "", url: m[2] } : { text: rest.replace(/[\s:]+$/, "") };
+}
+
+/** For each row of the text, the index of the line it shows (undefined: the user's own text). */
+function matchRows(rows: string[], lines: InfoLine[]): (number | undefined)[] {
+  const found: (number | undefined)[] = rows.map(() => undefined);
+  const taken = new Set<number>();
+  const pass = (test: (row: string, line: InfoLine, r: number) => boolean) =>
+    rows.forEach((row, r) => {
+      if (found[r] !== undefined) return;
+      const i = lines.findIndex((line, j) => !taken.has(j) && test(row, line, r));
+      if (i < 0) return;
+      found[r] = i;
+      taken.add(i);
+    });
+  pass((row, line) => row.trim() === formatLine(line).trim());
+  // Edited by the user: recognized by its emoji (a caption may itself start with the emoji of an extra)
+  pass((row, line, r) => (r > 0 || line.kind !== "extra") && afterEmoji(row, line.emoji) !== null);
+  return found;
+}
+
+/** The text without its lines: what Claude learns from and rewrites. */
+export function captionOnly(text: string, lines: InfoLine[] = []): string {
+  const rows = text.split("\n");
+  const found = matchRows(rows, lines);
+  return rows
+    .filter((row, r) => found[r] === undefined && !(r > 0 && BUILT_IN.some((e) => afterEmoji(row, e) !== null)))
+    .join("\n")
+    .trim();
+}
+
+export type TextAndLines = { text: string; lines: InfoLine[] };
+
+const linkFor = (line: InfoLine, text: string, lang: Lang): string | undefined =>
+  line.kind === "place" ? mapsUrl(text) : line.kind === "recipe" ? recipeUrl(text, lang) : undefined;
+
+/**
+ * After the user edited the text: a line no longer there is unchecked, an edited one keeps the user's version.
+ * A renamed place or dish gets a new link, unless the user removed or replaced the link. A typed "📍 name" becomes
+ * a place line. Everything else in the text is left as is.
+ */
+export function settleText(text: string, lines: InfoLine[], lang: Lang): TextAndLines {
+  const rows = text.split("\n");
+  const found = matchRows(rows, lines);
+  const next = lines.map((line): InfoLine => ({ ...line, on: false }));
+  rows.forEach((row, r) => {
+    const i = found[r];
+    const old = i === undefined ? undefined : lines[i];
+    if (i === undefined || !old) return;
+    if (row.trim() === formatLine(old).trim()) {
+      next[i] = { ...old, on: true };
+      return;
+    }
+    const rest = afterEmoji(row, old.emoji) ?? "";
+    const typed = parseBody(rest);
+    const retyped = !old.on && !typed.url && Boolean(old.url);
+    let url = typed.url;
+    if (typed.text === old.text) {
+      if (retyped) url = old.url;
+    } else if (typed.text && (retyped || (old.url && typed.url === old.url))) {
+      url = linkFor(old, typed.text, lang) ?? typed.url;
+    }
+    const edited = { ...old, text: typed.text, url, on: true };
+    if (url !== typed.url) rows[r] = formatLine(edited);
+    // Not our format: kept word for word
+    next[i] = url === typed.url && body(edited) !== rest ? { ...edited, text: rest, url: undefined } : edited;
+  });
+  if (!lines.some((l) => l.kind === "place")) {
+    const r = rows.findIndex((row) => afterEmoji(row, PLACE));
+    const typed = parseBody(afterEmoji(rows[r] ?? "", PLACE) ?? "");
+    if (typed.text) {
+      const place: InfoLine = { kind: "place", emoji: PLACE, text: typed.text, url: typed.url ?? mapsUrl(typed.text), on: true };
+      if (!typed.url) rows[r] = formatLine(place);
+      next.unshift(place);
+    }
+  }
+  return { text: rows.join("\n"), lines: next };
+}
+
+/** Checks (adds at its place) or unchecks (removes) one line. */
+export function toggleLine(text: string, lines: InfoLine[], index: number, on: boolean): TextAndLines {
+  const line = lines[index];
+  if (!line) return { text, lines };
+  const rows = text.split("\n");
+  const found = matchRows(rows, lines);
+  const at = found.indexOf(index);
+  if (!on && at >= 0) rows.splice(at, 1);
+  if (on && at < 0) {
+    const previous = found.reduce<number>((last, i, r) => (i !== undefined && i < index ? r : last), -1);
+    const following = found.findIndex((i) => i !== undefined && i > index);
+    if (previous >= 0) rows.splice(previous + 1, 0, formatLine(line));
+    else if (following >= 0) rows.splice(following, 0, formatLine(line));
+    else {
+      while (rows.length > 1 && !rows.at(-1)?.trim()) rows.pop();
+      rows.push(formatLine(line));
+    }
+  }
+  return { text: rows.join("\n"), lines: lines.map((l, i) => (i === index ? { ...l, on } : l)) };
+}
+
+/** Replaces one line by another proposal; the rest of the text doesn't change. */
+export function replaceLine(text: string, lines: InfoLine[], index: number, line: InfoLine): TextAndLines {
+  const rows = text.split("\n");
+  const at = matchRows(rows, lines).indexOf(index);
+  if (at >= 0) rows[at] = formatLine(line);
+  return { text: rows.join("\n"), lines: lines.map((l, i) => (i === index ? line : l)) };
+}
+
+/** Drafts saved when the lines were stored beside the caption (no `kind`): puts the checked ones into the text. */
+export function upgradeDraft<D extends { caption: string; lines?: InfoLine[] }>(draft: D): D {
+  if (!draft.lines?.some((l) => !l.kind)) return draft;
+  const kinds: Record<string, InfoLine["kind"]> = { "📍": "place", "🧐": "fact", "📜": "wiki", "🍽️": "recipe" };
+  const lines = draft.lines.map((l): InfoLine => {
+    const kind = kinds[l.emoji] ?? "extra";
+    // Some of these links had the photo's position
+    return { ...l, kind, url: kind === "place" && /query=-?[\d.]+%2C-?[\d.]+$/.test(l.url ?? "") ? mapsUrl(l.text) : l.url };
+  });
+  return { ...draft, caption: composeText(draft.caption, lines), lines };
+}
