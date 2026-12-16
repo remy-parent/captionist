@@ -42,6 +42,10 @@ export type DraftDto = {
   lang?: Lang;
   /** Names of the people in the photo the caption was written with (from Photos, edited by the user). */
   people?: string[];
+  /** Place sent with the caption ("" = none). */
+  place?: string;
+  /** "gps": found from the photo's coordinates (OpenStreetMap). "owner": typed or cleared by the user, kept over GPS. */
+  placeSource?: "gps" | "owner";
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
   writtenAt?: string;
@@ -100,6 +104,10 @@ export type PeopleInfo = {
 
 export type PhotosResponse = { photos: PhotoDto[]; people: PeopleInfo };
 
+/** A place typed by the user: single spaces, trimmed, at most 200 characters. */
+export const cleanPlace = (value: unknown): string =>
+  typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+
 /** Cleans a list of names: trimmed, single spaces, no empties or duplicates (case-insensitive), at most 20. */
 export function normalizeNames(value: unknown): string[] {
   const out: string[] = [];
@@ -126,6 +134,8 @@ export type GenerateRequest = {
   perPhotoTones?: Record<string, Tone[]>;
   /** Names of the people in each photo, as edited by the user (key = photo id). Default: names from Photos. */
   perPhotoPeople?: Record<string, string[]>;
+  /** Place of a photo typed by the user (key = photo id; "" = no place). Wins over the place found from GPS. */
+  perPhotoPlace?: Record<string, string>;
   /** User feedback for regeneration (key = photo id). */
   feedback?: Record<string, string>;
 };

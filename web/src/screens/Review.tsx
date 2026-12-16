@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PhotoDto, Tone } from "../../../src/shared/types";
-import { formatMeta, PeopleEditor, StatusChip, Thumb, ToneChecks } from "../ui";
+import { formatMeta, PeopleEditor, PlaceEditor, StatusChip, Thumb, ToneChecks } from "../ui";
 
 type Props = {
   photos: PhotoDto[];
@@ -20,6 +20,10 @@ type Props = {
   peopleOf: (photo: PhotoDto) => string[];
   /** Edits the names of one photo; used at its next (re)generation. */
   onPeople: (id: string, names: string[]) => void;
+  /** The place for a photo: typed by the user, else the one its caption was written with. */
+  placeOf: (photo: PhotoDto) => string;
+  /** Edits the place of one photo; used at its next (re)generation. */
+  onPlace: (id: string, place: string) => void;
   onApproveAll: () => void;
   onCommit: () => void;
 };
@@ -66,6 +70,8 @@ export function Review(p: Props) {
           knownPeople={p.knownPeople}
           people={p.peopleOf(photo)}
           onPeople={p.onPeople}
+          place={p.placeOf(photo)}
+          onPlace={p.onPlace}
         />
       ))}
     </main>
@@ -85,6 +91,8 @@ type RowProps = {
   knownPeople: string[];
   people: string[];
   onPeople: (id: string, names: string[]) => void;
+  place: string;
+  onPlace: (id: string, place: string) => void;
 };
 
 function Row({
@@ -100,12 +108,17 @@ function Row({
   knownPeople,
   people,
   onPeople,
+  place,
+  onPlace,
 }: RowProps) {
   const draft = photo.draft;
   // The tones the current caption was written with (drafts saved before tones existed: funny)
   const tones: Tone[] = draft ? (draft.tones?.length ? draft.tones : ["funny"]) : generalTones;
   // Names edited since this caption was written: they only apply after regenerating
   const peopleChanged = Boolean(draft) && people.join("\n") !== (draft?.people ?? photo.people).join("\n");
+  const placeChanged = Boolean(draft) && place !== (draft?.place ?? "");
+  // Photos without GPS show the place only if one was given
+  const showPlace = !photo.error && (photo.location !== null || place !== "" || draft?.placeSource === "owner");
   const [text, setText] = useState(draft?.caption ?? "");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -203,11 +216,21 @@ function Row({
         {!photo.error ? (
           <PeopleEditor names={people} known={knownPeople} disabled={generating} onChange={(names) => onPeople(photo.id, names)} />
         ) : null}
-        {peopleChanged ? (
+        {showPlace ? (
+          <PlaceEditor
+            value={place}
+            fromGps={!placeChanged && draft?.placeSource === "gps"}
+            disabled={generating}
+            onChange={(next) => onPlace(photo.id, next)}
+          />
+        ) : null}
+        {peopleChanged || placeChanged ? (
           <div className="people">
-            <span className="muted small">Names changed since this caption was written.</span>
+            <span className="muted small">
+              {peopleChanged && placeChanged ? "Names and place" : peopleChanged ? "Names" : "Place"} changed since this caption was written.
+            </span>
             <button type="button" className="btn btn-tint" disabled={generating} onClick={() => onRegenerate(photo.id, "")}>
-              Regenerate with these names
+              Regenerate with {peopleChanged && placeChanged ? "these names and place" : peopleChanged ? "these names" : "this place"}
             </button>
           </div>
         ) : null}

@@ -68,6 +68,15 @@ function examplesSection(lang: Lang, examples: VoiceExample[]): string {
   return [intro, ...pairs].join("\n");
 }
 
+/** Rule added when the message gives a place. */
+function placeRule(lang: Lang): string {
+  return lang === "en"
+    ? "A place is given in the message. Name a specific landmark or artwork visible in the photo only if the image and this place make you sure of it; " +
+        "otherwise, just use the city or the area. The place given by the owner in their context always wins over the detected place."
+    : "Un lieu est indiqué dans le message. Ne nomme un monument ou une œuvre précise visible sur la photo que si l'image et ce lieu te rendent sûr de toi ; " +
+        "sinon, contente-toi de la ville ou du quartier. Le lieu indiqué par le propriétaire dans son contexte passe toujours avant le lieu détecté.";
+}
+
 /** Rule added when the message lists the people in the photo. */
 function peopleRule(lang: Lang): string {
   return lang === "en"
@@ -83,9 +92,10 @@ export function systemPrompt(
   tones: Tone[] = DEFAULT_TONES,
   examples: VoiceExample[] = [],
   withPeople = false,
+  withPlace = false,
 ): string {
   const voice = examplesSection(lang, examples);
-  const people = withPeople ? peopleRule(lang) : "";
+  const people = [withPeople ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
   const used = usedTones(tones);
   const obvious = used.includes("obvious");
   const short = effectiveStyle(style, used) === "short";
@@ -147,6 +157,8 @@ export type DescribeInput = {
   examples?: VoiceExample[];
   /** People in the photo (from Photos, edited by the owner), with their relation to the owner. */
   people?: PersonInPhoto[];
+  /** Place name: found from GPS (approximate), or given by the owner. */
+  place?: { name: string; source: "gps" | "owner" } | null;
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
@@ -163,6 +175,8 @@ const LABELS = {
     date: "Date de prise de vue",
     gps: "Position GPS (latitude, longitude)",
     people: "Personnes sur la photo",
+    placeGps: "Lieu d'après le GPS (approximatif : le point le plus proche sur la carte)",
+    placeOwner: "Lieu indiqué par le propriétaire",
     me: "c'est le propriétaire : « moi »",
     relation: (r: string) => `« ${r} » pour le propriétaire`,
     previous: "Légende précédente",
@@ -178,6 +192,8 @@ const LABELS = {
     date: "Date taken",
     gps: "GPS position (latitude, longitude)",
     people: "People in the photo",
+    placeGps: "Place from GPS (approximate: the nearest point on the map)",
+    placeOwner: "Place given by the owner",
     me: 'the owner: "me"',
     relation: (r: string) => `the owner's "${r}"`,
     previous: "Previous caption",
@@ -202,6 +218,7 @@ export function userText(input: DescribeInput): string {
     );
     lines.push(`${L.people} : ${who.join(", ")}`);
   }
+  if (input.place?.name) lines.push(`${input.place.source === "owner" ? L.placeOwner : L.placeGps} : ${input.place.name}`);
   if (input.date) {
     const date = new Date(input.date).toLocaleDateString(L.locale, { day: "numeric", month: "long", year: "numeric" });
     lines.push(`${L.date} : ${date}`);
@@ -270,7 +287,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
     const response = await client.messages.create({
       model,
       max_tokens: MAX_TOKENS,
-      system: systemPrompt(input.lang, input.style, input.tones, input.examples, Boolean(input.people?.length)),
+      system: systemPrompt(input.lang, input.style, input.tones, input.examples, Boolean(input.people?.length), Boolean(input.place?.name)),
       output_config: { format: CAPTION_FORMAT },
       messages: [
         {

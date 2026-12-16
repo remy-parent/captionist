@@ -4,10 +4,11 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { describeImage, type PersonInPhoto } from "../../core/claude.js";
 import { mapPool } from "../../core/pool.js";
-import { normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
+import { cleanPlace, normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
 import { examplesFor } from "../examples.js";
+import { placeFor } from "../places.js";
 import { getProfile } from "../profile.js";
 import { currentSession } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
@@ -51,6 +52,17 @@ generateRoutes.post("/generate", async (c) => {
         const tones = tonesFor(p.id);
         // Names edited by the user if sent, otherwise those Photos has
         const people = req.perPhotoPeople && p.id in req.perPhotoPeople ? normalizeNames(req.perPhotoPeople[p.id]) : p.people;
+        // The place: typed by the user (now or before) wins; else from GPS, only if metadata is on
+        const typed = req.perPhotoPlace && p.id in req.perPhotoPlace ? cleanPlace(req.perPhotoPlace[p.id]) : undefined;
+        const ownerPlace = typed ?? (existing?.placeSource === "owner" ? (existing.place ?? "") : undefined);
+        const place =
+          ownerPlace !== undefined
+            ? ownerPlace
+              ? { name: ownerPlace, source: "owner" as const }
+              : null
+            : req.includeMeta && p.location
+              ? await placeFor(p.location.lat, p.location.lon, req.lang).then((name) => (name ? { name, source: "gps" as const } : null))
+              : null;
         const caption = await describeImage(client, MODEL, {
           imageBase64: (await readFile(p.fullPath as string)).toString("base64"),
           lang: req.lang,
@@ -58,6 +70,7 @@ generateRoutes.post("/generate", async (c) => {
           tones,
           examples: examplesFor(req.lang, tones),
           people: withRelations(people),
+          place,
           globalContext: req.globalContext,
           photoContext,
           date: req.includeMeta ? p.date : null,
@@ -65,7 +78,10 @@ generateRoutes.post("/generate", async (c) => {
           previous: feedback && existing ? existing.caption : undefined,
           feedback,
         });
-        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones, people });
+        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones, people,
+          place: place?.name ?? "",
+          placeSource: ownerPlace !== undefined ? "owner" : "gps",
+        });
         await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
       } catch (err) {
         await stream.writeSSE({ event: "error", data: JSON.stringify({ type: "error", id: p.id, message: errMsg(err) }) });

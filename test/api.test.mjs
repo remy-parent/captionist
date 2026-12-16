@@ -22,6 +22,30 @@ let setLog;
 let serverOutput = "";
 let photos; // from POST /api/selection
 let library; // fake Photos library folder
+let geo; // fake Nominatim: { url, requests, fail }
+
+// Fake OpenStreetMap Nominatim /reverse, keyed by latitude
+function startFakeNominatim() {
+  const state = { requests: [], fail: false };
+  const places = {
+    43.7314: { name: "Place du Palais", address: { quarter: "Monaco-Ville", city: "Monaco", country: "Monaco" } },
+    38.7223: { name: "", address: { suburb: "Baixa", city: "Lisboa", country: "Portugal" } },
+    45.1885: { name: "Bastille", address: { city: "Grenoble", country: "France" } },
+  };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    state.requests.push({ path: url.pathname, params: Object.fromEntries(url.searchParams), ua: req.headers["user-agent"] });
+    if (state.fail) {
+      res.writeHead(503).end();
+      return;
+    }
+    const body = places[Number(url.searchParams.get("lat")).toFixed(4)] ?? { error: "Unable to geocode" };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+  });
+  return new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}` }))),
+  );
+}
 const photosDb = () => path.join(library, "database", "Photos.sqlite");
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
@@ -77,6 +101,7 @@ before(async () => {
   library = path.join(tmp, "Photos Library.photoslibrary");
   makeFakePhotosLibrary(library);
   mock = await startMockAnthropic();
+  geo = await startFakeNominatim();
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
@@ -89,6 +114,8 @@ before(async () => {
       CAPTIONIST_TEST_SETLOG: setLog,
       CAPTIONIST_DRAFTS: path.join(tmp, "drafts.json"),
       CAPTIONIST_PHOTOS_LIBRARY: library,
+      CAPTIONIST_GEOCODER_URL: geo.url,
+      CAPTIONIST_GEOCODER_INTERVAL_MS: "0",
       ANTHROPIC_BASE_URL: mock.url,
       ANTHROPIC_API_KEY: "test",
       NO_PROXY: "127.0.0.1,localhost",
@@ -111,6 +138,7 @@ before(async () => {
 after(() => {
   child?.kill();
   mock?.server.close();
+  geo?.server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -623,6 +651,112 @@ describe("draft → review → commit workflow", () => {
         fs.rmSync(db);
         fs.renameSync(`${db}.away`, db);
       }
+    });
+  });
+
+  describe("place (from GPS with OpenStreetMap, editable)", () => {
+    const G1 = "G1/L0/001"; // Monaco
+    const G2 = "G2/L0/001"; // middle of the ocean: nothing found
+    const G3 = "G3/L0/001"; // no GPS
+    const G4 = "G4/L0/001"; // Grenoble, used when the service is down
+    const gen = (id, extra = {}) =>
+      generate({ ids: [id], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], ...extra });
+    const draft = async (id) => draftOf((await getJson("/api/photos")).photos, id);
+    const at = (lat, lon) => ({ lat, lon });
+
+    before(async () => {
+      fs.writeFileSync(
+        path.join(tmp, "selection.json"),
+        JSON.stringify([
+          { id: G1, filename: "IMG_3001.HEIC", description: null, date: null, location: at(43.73142, 7.42008) },
+          { id: G2, filename: "IMG_3002.HEIC", description: null, date: null, location: at(0, -30) },
+          { id: G3, filename: "IMG_3003.HEIC", description: null, date: null, location: null },
+          { id: G4, filename: "IMG_3004.HEIC", description: null, date: null, location: at(45.18851, 5.72502) },
+        ]),
+      );
+      const res = await fetch(base + "/api/selection", post({}));
+      assert.equal(res.status, 200);
+    });
+    after(() => fs.rmSync(path.join(tmp, "selection.json"), { force: true }));
+
+    it("sends the place found from GPS, and asks for a landmark only when sure", async () => {
+      const before = geo.requests.length;
+      await gen(G1);
+      const { text, system } = mock.calls.at(-1);
+      assert.match(text, /^Lieu d'après le GPS \(approximatif : le point le plus proche sur la carte\) : Place du Palais, Monaco-Ville, Monaco$/m);
+      assert.match(system, /Ne nomme un monument ou une œuvre précise visible sur la photo que si l'image et ce lieu te rendent sûr de toi/);
+      assert.match(system, /Le lieu indiqué par le propriétaire dans son contexte passe toujours avant le lieu détecté\./);
+
+      const [request] = geo.requests.slice(before);
+      assert.equal(geo.requests.length, before + 1);
+      assert.equal(request.path, "/reverse");
+      assert.equal(request.ua, "Captionist/0.1", "identifying User-Agent, no personal data");
+      assert.deepEqual(
+        { lat: request.params.lat, lon: request.params.lon, lang: request.params["accept-language"], zoom: request.params.zoom },
+        { lat: "43.731420", lon: "7.420080", lang: "fr", zoom: "18" },
+      );
+      const d = await draft(G1);
+      assert.equal(d.place, "Place du Palais, Monaco-Ville, Monaco");
+      assert.equal(d.placeSource, "gps");
+    });
+
+    it("asks OpenStreetMap only once per place (cached on disk)", async () => {
+      const before = geo.requests.length;
+      await gen(G1);
+      assert.equal(geo.requests.length, before);
+      assert.match(mock.calls.at(-1).text, /Place du Palais/);
+      const cache = JSON.parse(fs.readFileSync(path.join(tmp, "places.json"), "utf8"));
+      assert.equal(cache["43.7314,7.4201,fr"], "Place du Palais, Monaco-Ville, Monaco");
+    });
+
+    it("sends nothing to OpenStreetMap when metadata is off or the photo has no GPS", async () => {
+      const before = geo.requests.length;
+      await gen(G1, { includeMeta: false, lang: "en" });
+      assert.ok(!/Place from GPS|GPS position/.test(mock.calls.at(-1).text));
+      assert.ok(!mock.calls.at(-1).system.includes("A place is given"), "no place rule without a place");
+      await gen(G3);
+      assert.ok(!mock.calls.at(-1).text.includes("Lieu"));
+      assert.equal(geo.requests.length, before);
+      assert.equal((await draft(G3)).place, "");
+    });
+
+    it("captions without a place when nothing is found there, and remembers it", async () => {
+      await gen(G2);
+      assert.ok(!mock.calls.at(-1).text.includes("Lieu d'après le GPS"));
+      const before = geo.requests.length;
+      await gen(G2);
+      assert.equal(geo.requests.length, before, "'nothing here' is cached too");
+    });
+
+    it("still writes the caption when OpenStreetMap is down, and asks again next time", async () => {
+      geo.fail = true;
+      try {
+        const events = await gen(G4);
+        assert.equal(events.filter((e) => e.type === "draft").length, 1);
+        assert.ok(!mock.calls.at(-1).text.includes("Lieu"));
+      } finally {
+        geo.fail = false;
+      }
+      const before = geo.requests.length;
+      await gen(G4);
+      assert.equal(geo.requests.length, before + 1, "errors are not cached");
+      assert.match(mock.calls.at(-1).text, /: Bastille, Grenoble, France$/m);
+    });
+
+    it("uses the place typed by the user instead of GPS, and keeps it for later generations", async () => {
+      const before = geo.requests.length;
+      await gen(G1, { perPhotoPlace: { [G1]: "  Rocher   de Monaco " } });
+      assert.match(mock.calls.at(-1).text, /^Lieu indiqué par le propriétaire : Rocher de Monaco$/m);
+      assert.ok(!mock.calls.at(-1).text.includes("Place du Palais"));
+      assert.deepEqual([(await draft(G1)).place, (await draft(G1)).placeSource], ["Rocher de Monaco", "owner"]);
+
+      await gen(G1); // not sent again (e.g. after a page reload): the typed place is kept
+      assert.match(mock.calls.at(-1).text, /^Lieu indiqué par le propriétaire : Rocher de Monaco$/m);
+
+      await gen(G1, { perPhotoPlace: { [G1]: "" } }); // cleared: no place at all, not even GPS
+      assert.ok(!mock.calls.at(-1).text.includes("Lieu"));
+      assert.deepEqual([(await draft(G1)).place, (await draft(G1)).placeSource], ["", "owner"]);
+      assert.equal(geo.requests.length, before, "a typed place never asks OpenStreetMap");
     });
   });
 });

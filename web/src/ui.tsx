@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   normalizeNames,
   TONE_LABELS,
@@ -240,6 +240,50 @@ export function PeopleEditor({
           <option key={n} value={n} />
         ))}
       </datalist>
+    </div>
+  );
+}
+
+/**
+ * The place sent with a photo's caption: found from GPS (OpenStreetMap, credited) or typed by the user.
+ * Saved on blur or Enter; an empty field means "no place".
+ */
+export function PlaceEditor({
+  value,
+  fromGps,
+  onChange,
+  disabled = false,
+}: {
+  value: string;
+  fromGps: boolean;
+  onChange: (place: string) => void;
+  disabled?: boolean;
+}) {
+  const [text, setText] = useState(value);
+  const id = useId();
+  useEffect(() => setText(value), [value]);
+  const save = () => text.trim() !== value && onChange(text.trim());
+  return (
+    <div className="people">
+      <label className="muted small" htmlFor={id}>
+        Place:
+      </label>
+      <input
+        id={id}
+        className="place-input"
+        placeholder="Found from GPS when the caption is written"
+        value={text}
+        disabled={disabled}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            save();
+          }
+        }}
+      />
+      {fromGps && value ? <span className="muted small">© OpenStreetMap</span> : null}
     </div>
   );
 }

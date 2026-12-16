@@ -40,6 +40,8 @@ export default function App() {
   const [peopleInfo, setPeopleInfo] = useState<PeopleInfo>({ source: "off", known: [] });
   /** Names of the people in each photo as edited by the user (default: the draft's, then Photos'). */
   const [perPhotoPeople, setPerPhotoPeople] = useState<Record<string, string[]>>({});
+  /** Places typed by the user since loading (they win over GPS; the server remembers them in the draft). */
+  const [perPhotoPlace, setPerPhotoPlace] = useState<Record<string, string>>({});
   const [loadProgress, setLoadProgress] = useState<SelectionProgress | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
 
@@ -140,13 +142,18 @@ export default function App() {
     try {
       const people: Record<string, string[]> = {};
       for (const p of photos) if (ids.includes(p.id)) people[p.id] = peopleOf(p);
-      await api.generate({ ids, ...settings, perPhoto, perPhotoTones, perPhotoPeople: people, feedback: opts.feedback }, (event) => {
-        if (event.type === "draft") {
-          setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
-        } else if (event.type === "error") {
-          setErrors((current) => ({ ...current, [event.id]: event.message }));
-        }
-      });
+      const places: Record<string, string> = {};
+      for (const id of ids) if (perPhotoPlace[id] !== undefined) places[id] = perPhotoPlace[id];
+      await api.generate(
+        { ids, ...settings, perPhoto, perPhotoTones, perPhotoPeople: people, perPhotoPlace: places, feedback: opts.feedback },
+        (event) => {
+          if (event.type === "draft") {
+            setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
+          } else if (event.type === "error") {
+            setErrors((current) => ({ ...current, [event.id]: event.message }));
+          }
+        },
+      );
     } catch (e) {
       setBanner(errMsg(e));
     } finally {
@@ -304,6 +311,8 @@ export default function App() {
           knownPeople={peopleInfo.known}
           peopleOf={peopleOf}
           onPeople={(id, names) => setPerPhotoPeople((cur) => ({ ...cur, [id]: names }))}
+          placeOf={(p) => perPhotoPlace[p.id] ?? p.draft?.place ?? ""}
+          onPlace={(id, place) => setPerPhotoPlace((cur) => ({ ...cur, [id]: place }))}
           onRegenerate={(id, feedback) =>
             void generate([id], { feedback: feedback.trim() ? { [id]: feedback.trim() } : undefined, keepTones: true })
           }

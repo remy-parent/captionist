@@ -11,7 +11,12 @@ const JPEG = Buffer.from(
   "base64",
 );
 
-if (cmd === "list") {
+// Tests can replace the selection by writing selection.json next to the set log
+const selectionFile = path.join(path.dirname(process.env.CAPTIONIST_TEST_SETLOG), "selection.json");
+
+if (cmd === "list" && fs.existsSync(selectionFile)) {
+  process.stdout.write(fs.readFileSync(selectionFile, "utf8").trim() + "\n");
+} else if (cmd === "list") {
   process.stdout.write(
     JSON.stringify([
       { id: "P1/L0/001", filename: "IMG_2041.HEIC", description: null, date: "2026-07-12T17:42:09.000Z", location: { lat: 38.7223, lon: -9.1393 } },

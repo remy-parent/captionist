@@ -192,6 +192,10 @@ textarea:disabled { background: var(--bg); }
   width: 140px; padding: 4px 10px; border: 1px solid var(--ctl); border-radius: 999px;
   background: var(--surface); font: inherit; font-size: 12px;
 }
+.place-input {
+  flex: 1; min-width: 180px; padding: 4px 10px; border: 1px solid var(--ctl); border-radius: 999px;
+  background: var(--surface); font: inherit; font-size: 12px;
+}
 .relations { display: flex; flex-direction: column; gap: 6px; }
 .relation { display: flex; gap: 6px; align-items: center; }
 .relation input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--ctl); border-radius: 8px; font: inherit; }
