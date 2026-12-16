@@ -179,3 +179,19 @@ textarea:disabled { background: var(--bg); }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+/* People in a photo */
+.people { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.person { display: inline-flex; align-items: center; gap: 4px; }
+.chip-x {
+  border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px;
+  min-width: 24px; min-height: 24px; border-radius: 999px; font-size: 11px;
+}
+.chip-x:focus-visible { outline: 2px solid var(--accent); }
+.person-input {
+  width: 140px; padding: 4px 10px; border: 1px solid var(--ctl); border-radius: 999px;
+  background: var(--surface); font: inherit; font-size: 12px;
+}
+.relations { display: flex; flex-direction: column; gap: 6px; }
+.relation { display: flex; gap: 6px; align-items: center; }
+.relation input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--ctl); border-radius: 8px; font: inherit; }

@@ -40,6 +40,8 @@ export type DraftDto = {
   generatedCaption?: string;
   /** Language the caption was generated in. */
   lang?: Lang;
+  /** Names of the people in the photo the caption was written with (from Photos, edited by the user). */
+  people?: string[];
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
   writtenAt?: string;
@@ -53,6 +55,8 @@ export type PhotoDto = {
   location: { lat: number; lon: number } | null;
   /** Description currently in Photos. */
   description: string | null;
+  /** Names Photos.app has for the faces in this photo (People); empty if not read. */
+  people: string[];
   thumbUrl: string | null;
   /** Set if the photo export failed (video, original only in iCloud…). */
   error?: string;
@@ -74,6 +78,39 @@ export type ExamplesResponse = { count: number };
 /** Progress of "Load selection": listing the selection, then exporting each photo (export + resize). */
 export type SelectionProgress = { phase: "idle" | "listing" | "exporting"; ready: number; total: number };
 
+/** One person the owner described once: "Julie" = "ma sœur". */
+export type Relation = { name: string; label: string };
+
+/** Who's who, stored locally in ~/.captionist/profile.json. */
+export type Profile = {
+  /** Read person names from the Photos library database (needs Full Disk Access). Off by default. */
+  readPhotosPeople: boolean;
+  /** The owner's name in Photos ("Remy"): written as "moi" / "me". */
+  me: string;
+  relations: Relation[];
+};
+
+/** Whether names were read from Photos for the current selection, and why not. */
+export type PeopleInfo = {
+  source: "off" | "photos" | "error";
+  message?: string;
+  /** Every named person in the Photos library, for suggestions. */
+  known: string[];
+};
+
+export type PhotosResponse = { photos: PhotoDto[]; people: PeopleInfo };
+
+/** Cleans a list of names: trimmed, single spaces, no empties or duplicates (case-insensitive), at most 20. */
+export function normalizeNames(value: unknown): string[] {
+  const out: string[] = [];
+  for (const raw of Array.isArray(value) ? value : []) {
+    if (typeof raw !== "string") continue;
+    const name = raw.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (name && !out.some((n) => n.toLowerCase() === name.toLowerCase())) out.push(name);
+  }
+  return out.slice(0, 20);
+}
+
 export type ConfigResponse = { model: string; hasApiKey: boolean };
 
 export type GenerateRequest = {
@@ -87,6 +124,8 @@ export type GenerateRequest = {
   perPhoto: Record<string, string>;
   /** Tones chosen for one photo on the review screen (key = photo id). */
   perPhotoTones?: Record<string, Tone[]>;
+  /** Names of the people in each photo, as edited by the user (key = photo id). Default: names from Photos. */
+  perPhotoPeople?: Record<string, string[]>;
   /** User feedback for regeneration (key = photo id). */
   feedback?: Record<string, string>;
 };

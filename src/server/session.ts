@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { prepareImage } from "../core/images.js";
 import { getSelection, type PhotoRef } from "../core/photos.js";
 import { mapPool } from "../core/pool.js";
-import type { PhotoDto, SelectionProgress } from "../shared/types.js";
+import { readPeople, uuidOf } from "../core/people.js";
+import type { PeopleInfo, PhotoDto, SelectionProgress } from "../shared/types.js";
 import { CONCURRENCY, MAX_PHOTOS } from "./config.js";
 import { errMsg } from "../shared/errors.js";
+import { getProfile } from "./profile.js";
 import { getDraft } from "./store.js";
 
-export type SessionPhoto = PhotoRef & { fullPath: string | null; thumbPath: string | null; error?: string };
-export type Session = { id: string; dir: string; photos: SessionPhoto[] };
+export type SessionPhoto = PhotoRef & { people: string[]; fullPath: string | null; thumbPath: string | null; error?: string };
+export type Session = { id: string; dir: string; photos: SessionPhoto[]; people: PeopleInfo };
 
 let session: Session | null = null;
 let progress: SelectionProgress = { phase: "idle", ready: 0, total: 0 };
@@ -32,10 +34,15 @@ export function toDto(p: SessionPhoto, index: number, s: Session): PhotoDto {
     date: p.date,
     location: p.location,
     description: p.description,
+    people: p.people,
     thumbUrl: p.thumbPath ? `/api/thumb/${s.id}/${index}` : null,
     error: p.error,
     draft: getDraft(p.id),
   };
+}
+
+export function peopleInfo(): PeopleInfo {
+  return session?.people ?? { source: "off", known: [] };
 }
 
 export function dtos(): PhotoDto[] {
@@ -49,9 +56,22 @@ export async function loadSelection(): Promise<void> {
     const refs = await getSelection();
     if (refs.length > MAX_PHOTOS) throw new Error(`${refs.length} photos selected: ${MAX_PHOTOS} maximum at a time.`);
     progress = { phase: "exporting", ready: 0, total: refs.length };
+    // Names from Photos' People, only if the owner turned it on (reads the library database)
+    let people: PeopleInfo = { source: "off", known: [] };
+    let byUuid: Record<string, string[]> = {};
+    if (getProfile().readPhotosPeople) {
+      const result = readPeople(refs.map((r) => r.id));
+      if (result.ok) {
+        people = { source: "photos", known: result.known };
+        byUuid = result.byUuid;
+      } else {
+        people = { source: "error", message: result.message, known: [] };
+      }
+    }
     const previous = session;
     const dir = await mkdtemp(join(tmpdir(), "captionist-"));
-    const photos = await mapPool(refs, CONCURRENCY, async (ref, i): Promise<SessionPhoto> => {
+    const photos = await mapPool(refs, CONCURRENCY, async (r, i): Promise<SessionPhoto> => {
+      const ref = { ...r, people: byUuid[uuidOf(r.id)] ?? [] };
       try {
         return { ...ref, ...(await prepareImage(ref, dir, i, true)) };
       } catch (err) {
@@ -60,7 +80,7 @@ export async function loadSelection(): Promise<void> {
         progress = { ...progress, ready: progress.ready + 1 };
       }
     });
-    session = { id: Date.now().toString(36), dir, photos };
+    session = { id: Date.now().toString(36), dir, photos, people };
     if (previous) await rm(previous.dir, { recursive: true, force: true });
   } finally {
     progress = { ...progress, phase: "idle" };

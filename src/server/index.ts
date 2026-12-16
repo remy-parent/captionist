@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { DIST, HOST, PORT } from "./config.js";
 import { errMsg } from "../shared/errors.js";
 import { loadExamples } from "./examples.js";
+import { loadProfile } from "./profile.js";
 import { draftRoutes } from "./routes/drafts.js";
 import { exampleRoutes } from "./routes/examples.js";
 import { generateRoutes } from "./routes/generate.js";
@@ -32,6 +33,7 @@ app.get("*", serveStatic({ root: distRoot, rewriteRequestPath: () => "/index.htm
 
 await loadDrafts();
 await loadExamples();
+await loadProfile();
 if (!existsSync(DIST)) console.warn("web/dist not found: run `npm run build` (or `npm run dev:web` for dev mode).");
 
 serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {

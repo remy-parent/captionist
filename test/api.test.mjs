@@ -2,12 +2,14 @@
 // Run with `npm test`. They cover the Node side only; the JXA layer needs a real Mac (see README).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
@@ -19,6 +21,25 @@ let tmp;
 let setLog;
 let serverOutput = "";
 let photos; // from POST /api/selection
+let library; // fake Photos library folder
+const photosDb = () => path.join(library, "database", "Photos.sqlite");
+const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+// A tiny Photos.sqlite with the tables Captionist reads (same names as Photos' own schema).
+// P1: Remy, Julie and one unnamed face. P2: Léo (full name only). P3: no faces.
+function makeFakePhotosLibrary(dir) {
+  fs.mkdirSync(path.join(dir, "database"), { recursive: true });
+  const db = new DatabaseSync(path.join(dir, "database", "Photos.sqlite"));
+  db.exec(`
+    CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT);
+    CREATE TABLE ZPERSON (Z_PK INTEGER PRIMARY KEY, ZDISPLAYNAME TEXT, ZFULLNAME TEXT);
+    CREATE TABLE ZDETECTEDFACE (Z_PK INTEGER PRIMARY KEY, ZASSETFORFACE INTEGER, ZPERSONFORFACE INTEGER);
+    INSERT INTO ZASSET VALUES (1, 'P1'), (2, 'P2'), (3, 'P3'), (4, 'OTHER');
+    INSERT INTO ZPERSON VALUES (1, 'Remy', 'Remy Parent'), (2, 'Julie', NULL), (3, '', 'Léo'), (4, NULL, NULL), (5, 'Hors sélection', NULL);
+    INSERT INTO ZDETECTEDFACE VALUES (1, 1, 1), (2, 1, 2), (3, 1, 4), (4, 2, 3), (5, 4, 5), (6, 1, NULL);
+  `);
+  db.close();
+}
 
 const post = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const getJson = async (url) => (await fetch(base + url)).json();
@@ -53,6 +74,8 @@ function freePort() {
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pd-test-"));
   setLog = path.join(tmp, "set.log");
+  library = path.join(tmp, "Photos Library.photoslibrary");
+  makeFakePhotosLibrary(library);
   mock = await startMockAnthropic();
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
@@ -65,6 +88,7 @@ before(async () => {
       CAPTIONIST_NO_OPEN: "1",
       CAPTIONIST_TEST_SETLOG: setLog,
       CAPTIONIST_DRAFTS: path.join(tmp, "drafts.json"),
+      CAPTIONIST_PHOTOS_LIBRARY: library,
       ANTHROPIC_BASE_URL: mock.url,
       ANTHROPIC_API_KEY: "test",
       NO_PROXY: "127.0.0.1,localhost",
@@ -486,6 +510,119 @@ describe("draft → review → commit workflow", () => {
       assert.deepEqual(saved(), []);
       await gen(p2);
       assert.ok(!mock.calls.at(-1).system.includes("Pas ceci"));
+    });
+  });
+
+  describe("people (names from Photos and from the owner)", () => {
+    const putProfile = async (profile) =>
+      (await fetch(base + "/api/profile", { ...post(profile), method: "PUT" })).json();
+    const reload = async () => {
+      const res = await fetch(base + "/api/selection", post({}));
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      photos = body.photos;
+      return body;
+    };
+    const people = (body, id) => body.photos.find((p) => p.id === id).people;
+    const genOne = (id, extra = {}) =>
+      generate({ ids: [id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], ...extra });
+
+    it("reads nothing from the library until the owner turns it on", async () => {
+      assert.deepEqual((await getJson("/api/profile")).profile, { readPhotosPeople: false, me: "", relations: [] });
+      const before = sha(photosDb());
+      const body = await reload();
+      assert.deepEqual(body.people, { source: "off", known: [] });
+      for (const p of body.photos) assert.deepEqual(p.people, []);
+      assert.equal(sha(photosDb()), before);
+    });
+
+    it("saves a cleaned profile to the data folder", async () => {
+      const { profile } = await putProfile({
+        readPhotosPeople: true,
+        me: "  Remy ",
+        relations: [
+          { name: "Julie", label: " ma  sœur " },
+          { name: "julie", label: "doublon" }, // same name: dropped
+          { name: "Léo", label: "" }, // no relation: dropped
+          { name: "", label: "personne" },
+          "junk",
+        ],
+      });
+      assert.deepEqual(profile, { readPhotosPeople: true, me: "Remy", relations: [{ name: "Julie", label: "ma sœur" }] });
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "profile.json"), "utf8")), profile);
+    });
+
+    it("reads named faces from the Photos database, read-only", async () => {
+      const before = sha(photosDb());
+      const body = await reload();
+      assert.equal(body.people.source, "photos");
+      assert.deepEqual(people(body, "P1/L0/001"), ["Julie", "Remy"], "unnamed faces are skipped");
+      assert.deepEqual(people(body, "P2/L0/001"), ["Léo"], "falls back to the full name");
+      assert.deepEqual(people(body, "P3/L0/001"), []);
+      assert.deepEqual(body.people.known, ["Hors sélection", "Julie", "Léo", "Remy"]);
+      assert.equal(sha(photosDb()), before, "the library database is not modified");
+      assert.deepEqual(
+        fs.readdirSync(path.join(library, "database")),
+        ["Photos.sqlite"],
+        "no journal, WAL or lock file is created",
+      );
+    });
+
+    it("sends the names with the owner's relations, and the rule to use only these names", async () => {
+      await genOne("P1/L0/001");
+      const { text, system } = mock.calls.at(-1);
+      assert.match(text, /^Personnes sur la photo : Julie \(« ma sœur » pour le propriétaire\), Remy \(c'est le propriétaire : « moi »\)$/m);
+      assert.match(system, /N'utilise que ces prénoms : n'en devine jamais d'autres, et n'identifie jamais quelqu'un d'après son visage\./);
+      assert.deepEqual(draftOf((await getJson("/api/photos")).photos, "P1/L0/001").people, ["Julie", "Remy"]);
+
+      await generate({ ids: ["P2/L0/001"], globalContext: "", includeMeta: false, style: "short", lang: "en", tones: ["funny"] });
+      const en = mock.calls.at(-1);
+      assert.match(en.text, /^People in the photo : Léo$/m);
+      assert.match(en.system, /Only use these names: never guess others, and never identify anyone from their face\./);
+    });
+
+    it("uses the names edited by the owner instead of Photos', and none when all are removed", async () => {
+      await genOne("P1/L0/001", { perPhotoPeople: { "P1/L0/001": ["Remy", "  Zoé ", "zoé", ""] } });
+      const { text } = mock.calls.at(-1);
+      assert.match(text, /^Personnes sur la photo : Remy \(c'est le propriétaire : « moi »\), Zoé$/m);
+      assert.ok(!text.includes("Julie"), "a removed name is not sent");
+      assert.deepEqual(draftOf((await getJson("/api/photos")).photos, "P1/L0/001").people, ["Remy", "Zoé"]);
+
+      await genOne("P1/L0/001", { perPhotoPeople: { "P1/L0/001": [] } });
+      const last = mock.calls.at(-1);
+      assert.ok(!last.text.includes("Personnes sur la photo"));
+      assert.ok(!last.system.includes("N'utilise que ces prénoms"), "no rule when there are no names");
+    });
+
+    it("keeps loading the selection when the library can't be read", async () => {
+      const db = photosDb();
+      fs.renameSync(db, `${db}.away`);
+      try {
+        const body = await reload();
+        assert.equal(body.people.source, "error");
+        assert.match(body.people.message, /Full Disk Access/);
+        assert.equal(body.photos.length, 3);
+        for (const p of body.photos) assert.deepEqual(p.people, []);
+      } finally {
+        fs.renameSync(`${db}.away`, db);
+      }
+    });
+
+    it("reports a library schema it doesn't recognize instead of guessing", async () => {
+      const db = photosDb();
+      fs.renameSync(db, `${db}.away`);
+      const odd = new DatabaseSync(db);
+      odd.exec("CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT); CREATE TABLE ZPERSON (Z_PK INTEGER PRIMARY KEY, ZNAME TEXT);");
+      odd.close();
+      try {
+        const body = await reload();
+        assert.equal(body.people.source, "error");
+        assert.match(body.people.message, /isn't recognized/);
+        assert.equal(body.photos.length, 3);
+      } finally {
+        fs.rmSync(db);
+        fs.renameSync(`${db}.away`, db);
+      }
     });
   });
 });

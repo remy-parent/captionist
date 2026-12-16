@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
-import type { ConfigResponse, SelectionProgress } from "../../shared/types.js";
+import type { ConfigResponse, PhotosResponse, Profile, SelectionProgress } from "../../shared/types.js";
 import { MODEL } from "../config.js";
-import { currentSession, dtos, loadSelection, selectionProgress } from "../session.js";
+import { getProfile, saveProfile } from "../profile.js";
+import { currentSession, dtos, loadSelection, peopleInfo, selectionProgress } from "../session.js";
 
 export const selectionRoutes = new Hono();
 
@@ -11,13 +12,19 @@ selectionRoutes.get("/config", (c) => {
   return c.json(body);
 });
 
-selectionRoutes.get("/photos", (c) => c.json({ photos: dtos() }));
+const photosResponse = (): PhotosResponse => ({ photos: dtos(), people: peopleInfo() });
+
+selectionRoutes.get("/photos", (c) => c.json(photosResponse()));
+
+// Who's who. Turning on "read names from Photos" takes effect at the next selection load.
+selectionRoutes.get("/profile", (c) => c.json<{ profile: Profile }>({ profile: getProfile() }));
+selectionRoutes.put("/profile", async (c) => c.json<{ profile: Profile }>({ profile: await saveProfile(await c.req.json()) }));
 
 selectionRoutes.get("/selection/progress", (c) => c.json<SelectionProgress>(selectionProgress()));
 
 selectionRoutes.post("/selection", async (c) => {
   await loadSelection();
-  return c.json({ photos: dtos() });
+  return c.json(photosResponse());
 });
 
 selectionRoutes.get("/thumb/:session/:n", async (c) => {

@@ -1,5 +1,13 @@
-import type { ReactNode } from "react";
-import { TONE_LABELS, TONES, type DraftStatus, type PhotoDto, type SelectionProgress, type Tone } from "../../src/shared/types";
+import { useId, useState, type ReactNode } from "react";
+import {
+  normalizeNames,
+  TONE_LABELS,
+  TONES,
+  type DraftStatus,
+  type PhotoDto,
+  type SelectionProgress,
+  type Tone,
+} from "../../src/shared/types";
 
 export type Step = "select" | "review" | "done";
 
@@ -168,5 +176,70 @@ export function LoadingPanel({ progress, slow }: { progress: SelectionProgress |
         </div>
       </div>
     </main>
+  );
+}
+
+/**
+ * Names of the people in a photo: one chip per name (✕ removes it) and a field to add one.
+ * `known` feeds the suggestions (named people in the Photos library).
+ */
+export function PeopleEditor({
+  names,
+  known,
+  onChange,
+  disabled = false,
+}: {
+  names: string[];
+  known: string[];
+  onChange: (names: string[]) => void;
+  disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState("");
+  const listId = useId();
+  const add = () => {
+    const next = normalizeNames([...names, draft]);
+    if (next.length !== names.length) onChange(next);
+    setDraft("");
+  };
+  return (
+    <div className="people">
+      <span className="muted small">People:</span>
+      {names.length === 0 ? <span className="muted small">none</span> : null}
+      {names.map((name) => (
+        <span key={name} className="chip chip-info person">
+          {name}
+          <button
+            type="button"
+            className="chip-x"
+            aria-label={`Remove ${name}`}
+            disabled={disabled}
+            onClick={() => onChange(names.filter((n) => n !== name))}
+          >
+            ✕
+          </button>
+        </span>
+      ))}
+      <input
+        className="person-input"
+        list={listId}
+        placeholder="Add a name"
+        aria-label="Add a name"
+        value={draft}
+        disabled={disabled}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            add();
+          }
+        }}
+        onBlur={() => draft.trim() && add()}
+      />
+      <datalist id={listId}>
+        {known.map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+    </div>
   );
 }

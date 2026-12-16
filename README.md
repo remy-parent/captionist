@@ -18,7 +18,8 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 ## Features
 
 - **Draft → review → commit.** Nothing touches the library until a caption is explicitly approved.
-- **Context you control.** Batch-level and per-photo notes are sent with the image. Claude is instructed never to identify people; names only come from your notes.
+- **Context you control.** Batch-level and per-photo notes are sent with the image. Claude is instructed never to identify people from their faces; names only come from Photos' People and from you.
+- **Who's who (optional).** Turn on "Read names from Photos People" and Captionist reads the names Photos already has for the faces in each photo. Photos' scripting interface doesn't expose People, so this reads the library database (`Photos.sqlite`) the way [osxphotos](https://github.com/RhetTbull/osxphotos) does: read-only and "immutable" (no lock, no journal, nothing written), names only. It needs **Full Disk Access** for the app that runs Captionist (System Settings › Privacy & Security › Full Disk Access); that access is broad, so you may grant it only while you use the feature. Without it, or if a macOS update changes the database schema, names are simply not read and the app says why. Tell it once which name is you and who the others are ("Julie" = "ma sœur"): Claude then writes "moi" or "ma sœur" instead of the name when it fits. The profile is stored in `~/.captionist/profile.json`. Names are shown on each photo, where you can remove a wrong one or add one by hand; they are sent to Claude with the rule to use only these names. Names are part of the prompt sent to the Claude API.
 - **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
 - **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic, Obvious. Obvious states the obvious with total seriousness ("A cake. On a table. For me.") and is always one short line; blended with other tones, it keeps its literal structure and takes a hint of them. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
@@ -33,7 +34,7 @@ The web UI is in English; captions can be written in French or English.
 ## Requirements
 
 - macOS with Photos.app (the project only works on a Mac: captions can only be written through Photos' AppleScript interface)
-- Node.js 22 or newer
+- Node.js 22.13 or newer (uses the built-in `node:sqlite`)
 - An [Anthropic API key](https://console.anthropic.com/)
 
 The first run will trigger a macOS prompt asking whether your terminal may control Photos (Automation permission).
@@ -76,7 +77,8 @@ npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to
 | `ANTHROPIC_API_KEY` | – | Required for generation |
 | `PORT` | `4173` | Local server port |
 | `CAPTIONIST_MODEL` | `claude-haiku-5-5` | Model used by the UI |
-| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored (style examples go in `style-examples.json` in the same folder) |
+| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored (style examples and the profile go in `style-examples.json` and `profile.json` in the same folder) |
+| `CAPTIONIST_PHOTOS_LIBRARY` | `~/Pictures/Photos Library.photoslibrary` | Photos library whose database is read for names (only if turned on) |
 | `CAPTIONIST_NO_OPEN` | – | Don't open the browser on start |
 | `CAPTIONIST_DEV` | – | Also allow the Vite dev origin (see Development) |
 
@@ -97,7 +99,9 @@ TypeScript end to end. A small Node server orchestrates three things: Photos (th
 | `src/server/config.ts` | Port, host, dev mode, model, limits, concurrency, `web/dist` location |
 | `src/server/security.ts` | Host / Origin / JSON-only guard on `/api/*` (CSRF and DNS rebinding) |
 | `src/server/session.ts` | In-memory session: the loaded Photos selection and its prepared images |
-| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `examples.ts` (count, clear) |
+| `src/core/people.ts` | Read-only lookup of person names in the Photos library database (`node:sqlite`) |
+| `src/server/profile.ts` | Who's who (owner, relations, opt-in) persisted to `~/.captionist/profile.json` |
+| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, progress, profile, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `examples.ts` (count, clear) |
 | `src/server/drafts-service.ts` | `commitApproved` / `undoWritten`: the only code that writes captions to Photos |
 | `src/server/store.ts` | Draft store persisted to `~/.captionist/drafts.json` |
 | `src/server/examples.ts` | Style examples (rewritten captions) persisted to `~/.captionist/style-examples.json`, and their selection for a prompt |

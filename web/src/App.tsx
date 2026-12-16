@@ -5,7 +5,9 @@ import {
   type ConfigResponse,
   type DraftDto,
   type DraftPatch,
+  type PeopleInfo,
   type PhotoDto,
+  type Profile,
   type SelectionProgress,
   type Tone,
 } from "../../src/shared/types";
@@ -34,6 +36,10 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
   /** Captions the user rewrote, sent to Claude as voice examples. */
   const [examples, setExamples] = useState(0);
+  const [profile, setProfile] = useState<Profile>({ readPhotosPeople: false, me: "", relations: [] });
+  const [peopleInfo, setPeopleInfo] = useState<PeopleInfo>({ source: "off", known: [] });
+  /** Names of the people in each photo as edited by the user (default: the draft's, then Photos'). */
+  const [perPhotoPeople, setPerPhotoPeople] = useState<Record<string, string[]>>({});
   const [loadProgress, setLoadProgress] = useState<SelectionProgress | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
 
@@ -46,13 +52,25 @@ export default function App() {
       for (const p of list) if (next[p.id] === undefined && p.draft?.photoContext) next[p.id] = p.draft.photoContext;
       return next;
     });
+    setPerPhotoPeople((current) => {
+      const next = { ...current };
+      for (const p of list) if (next[p.id] === undefined && p.draft?.people) next[p.id] = p.draft.people;
+      return next;
+    });
   }, []);
 
   useEffect(() => {
     api.config().then(setConfig).catch((e: unknown) => setBanner(errMsg(e)));
     api.examples().then((r) => setExamples(r.count)).catch(() => undefined);
     // If the server already has a selection in memory (page reload), pick it up
-    api.photos().then((r) => adopt(r.photos)).catch(() => undefined);
+    api.profile().then((r) => setProfile(r.profile)).catch(() => undefined);
+    api
+      .photos()
+      .then((r) => {
+        adopt(r.photos);
+        setPeopleInfo(r.people);
+      })
+      .catch(() => undefined);
   }, [adopt]);
 
   // While the selection loads: poll the server's progress, and flag a long wait
@@ -77,12 +95,24 @@ export default function App() {
     try {
       const r = await api.loadSelection();
       adopt(r.photos);
+      setPeopleInfo(r.people);
       setStep("select");
       if (r.photos.length === 0) setBanner("No photos selected in Photos.");
     } catch (e) {
       setBanner(errMsg(e));
     } finally {
       setBusy(null);
+    }
+  }
+
+  /** The names used for a photo: edited by the user, else those of its draft, else those from Photos. */
+  const peopleOf = (p: PhotoDto): string[] => perPhotoPeople[p.id] ?? p.draft?.people ?? p.people;
+
+  async function saveProfile(next: Profile) {
+    try {
+      setProfile((await api.saveProfile(next)).profile);
+    } catch (e) {
+      setBanner(errMsg(e));
     }
   }
 
@@ -108,7 +138,9 @@ export default function App() {
       return next;
     });
     try {
-      await api.generate({ ids, ...settings, perPhoto, perPhotoTones, feedback: opts.feedback }, (event) => {
+      const people: Record<string, string[]> = {};
+      for (const p of photos) if (ids.includes(p.id)) people[p.id] = peopleOf(p);
+      await api.generate({ ids, ...settings, perPhoto, perPhotoTones, perPhotoPeople: people, feedback: opts.feedback }, (event) => {
         if (event.type === "draft") {
           setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
         } else if (event.type === "error") {
@@ -248,6 +280,11 @@ export default function App() {
           noKey={config ? !config.hasApiKey : false}
           eligible={eligibleIds.length}
           examples={examples}
+          profile={profile}
+          peopleInfo={peopleInfo}
+          onSaveProfile={saveProfile}
+          peopleOf={peopleOf}
+          onPeople={(id, names) => setPerPhotoPeople((cur) => ({ ...cur, [id]: names }))}
           onForgetExamples={() => void forgetExamples()}
           onLoad={() => void loadSelection()}
           onGenerate={startReview}
@@ -264,6 +301,9 @@ export default function App() {
           onToggleSkip={toggleSkip}
           onCaption={editCaption}
           generalTones={settings.tones}
+          knownPeople={peopleInfo.known}
+          peopleOf={peopleOf}
+          onPeople={(id, names) => setPerPhotoPeople((cur) => ({ ...cur, [id]: names }))}
           onRegenerate={(id, feedback) =>
             void generate([id], { feedback: feedback.trim() ? { [id]: feedback.trim() } : undefined, keepTones: true })
           }

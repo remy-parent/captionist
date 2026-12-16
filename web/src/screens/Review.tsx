@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PhotoDto, Tone } from "../../../src/shared/types";
-import { formatMeta, StatusChip, Thumb, ToneChecks } from "../ui";
+import { formatMeta, PeopleEditor, StatusChip, Thumb, ToneChecks } from "../ui";
 
 type Props = {
   photos: PhotoDto[];
@@ -16,6 +16,10 @@ type Props = {
   generalTones: Tone[];
   /** New tones for one photo: regenerates its caption. */
   onTones: (id: string, tones: Tone[]) => void;
+  knownPeople: string[];
+  peopleOf: (photo: PhotoDto) => string[];
+  /** Edits the names of one photo; used at its next (re)generation. */
+  onPeople: (id: string, names: string[]) => void;
   onApproveAll: () => void;
   onCommit: () => void;
 };
@@ -59,6 +63,9 @@ export function Review(p: Props) {
           onRegenerate={p.onRegenerate}
           generalTones={p.generalTones}
           onTones={p.onTones}
+          knownPeople={p.knownPeople}
+          people={p.peopleOf(photo)}
+          onPeople={p.onPeople}
         />
       ))}
     </main>
@@ -75,12 +82,30 @@ type RowProps = {
   onRegenerate: (id: string, feedback: string) => void;
   generalTones: Tone[];
   onTones: (id: string, tones: Tone[]) => void;
+  knownPeople: string[];
+  people: string[];
+  onPeople: (id: string, names: string[]) => void;
 };
 
-function Row({ photo, generating, error, onToggleApprove, onToggleSkip, onCaption, onRegenerate, generalTones, onTones }: RowProps) {
+function Row({
+  photo,
+  generating,
+  error,
+  onToggleApprove,
+  onToggleSkip,
+  onCaption,
+  onRegenerate,
+  generalTones,
+  onTones,
+  knownPeople,
+  people,
+  onPeople,
+}: RowProps) {
   const draft = photo.draft;
   // The tones the current caption was written with (drafts saved before tones existed: funny)
   const tones: Tone[] = draft ? (draft.tones?.length ? draft.tones : ["funny"]) : generalTones;
+  // Names edited since this caption was written: they only apply after regenerating
+  const peopleChanged = Boolean(draft) && people.join("\n") !== (draft?.people ?? photo.people).join("\n");
   const [text, setText] = useState(draft?.caption ?? "");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -173,6 +198,18 @@ function Row({ photo, generating, error, onToggleApprove, onToggleSkip, onCaptio
             disabled={generating}
             onChange={(next) => onTones(photo.id, next)}
           />
+        ) : null}
+
+        {!photo.error ? (
+          <PeopleEditor names={people} known={knownPeople} disabled={generating} onChange={(names) => onPeople(photo.id, names)} />
+        ) : null}
+        {peopleChanged ? (
+          <div className="people">
+            <span className="muted small">Names changed since this caption was written.</span>
+            <button type="button" className="btn btn-tint" disabled={generating} onClick={() => onRegenerate(photo.id, "")}>
+              Regenerate with these names
+            </button>
+          </div>
         ) : null}
 
         {replaces ? <div className="muted small">Will replace the current caption: “{replaces}”</div> : null}

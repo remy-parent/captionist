@@ -68,8 +68,24 @@ function examplesSection(lang: Lang, examples: VoiceExample[]): string {
   return [intro, ...pairs].join("\n");
 }
 
-export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_TONES, examples: VoiceExample[] = []): string {
+/** Rule added when the message lists the people in the photo. */
+function peopleRule(lang: Lang): string {
+  return lang === "en"
+    ? "The people in the photo are listed in the message, from Photos and from the owner. Only use these names: never guess others, " +
+        'and never identify anyone from their face. When a person has a relation to the owner, use it when it fits ("me", "my sister"), in the language of the caption.'
+    : "Les personnes présentes sont indiquées dans le message, d'après Photos et le propriétaire. N'utilise que ces prénoms : n'en devine jamais d'autres, " +
+        "et n'identifie jamais quelqu'un d'après son visage. Quand une personne a un lien avec le propriétaire, utilise-le si c'est naturel (« moi », « ma sœur »), dans la langue de la légende.";
+}
+
+export function systemPrompt(
+  lang: Lang,
+  style: Style,
+  tones: Tone[] = DEFAULT_TONES,
+  examples: VoiceExample[] = [],
+  withPeople = false,
+): string {
   const voice = examplesSection(lang, examples);
+  const people = withPeople ? peopleRule(lang) : "";
   const used = usedTones(tones);
   const obvious = used.includes("obvious");
   const short = effectiveStyle(style, used) === "short";
@@ -88,6 +104,7 @@ export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_T
       "No hashtags, at most one emoji, no quotation marks.",
       "Never invent a name or a place: only use those given in the context, or text clearly legible in the photo. " +
         "Never use GPS coordinates to name a place. Humour stays kind: never make fun of the people in the photo.",
+      people,
       voice,
       "Reply with the caption only.",
     ]
@@ -109,12 +126,16 @@ export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_T
     "Pas de hashtags, au maximum un emoji, pas de guillemets.",
     "N'invente jamais de prénom ni de lieu : n'utilise que ceux du contexte, ou un texte clairement lisible sur la photo. " +
       "Les coordonnées GPS ne servent jamais à nommer un lieu. L'humour reste bienveillant : ne te moque jamais des personnes présentes sur la photo.",
+    people,
     voice,
     "Réponds uniquement avec la légende.",
   ]
     .filter(Boolean)
     .join("\n");
 }
+
+/** `me`: this is the owner. `relation`: what the owner calls them ("ma sœur"). */
+export type PersonInPhoto = { name: string; me?: boolean; relation?: string };
 
 export type DescribeInput = {
   imageBase64: string;
@@ -124,6 +145,8 @@ export type DescribeInput = {
   tones?: Tone[];
   /** The user's earlier rewrites, best matches first. */
   examples?: VoiceExample[];
+  /** People in the photo (from Photos, edited by the owner), with their relation to the owner. */
+  people?: PersonInPhoto[];
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
@@ -139,6 +162,9 @@ const LABELS = {
     photo: "Contexte pour cette photo",
     date: "Date de prise de vue",
     gps: "Position GPS (latitude, longitude)",
+    people: "Personnes sur la photo",
+    me: "c'est le propriétaire : « moi »",
+    relation: (r: string) => `« ${r} » pour le propriétaire`,
     previous: "Légende précédente",
     feedback: "Retour de l'utilisateur",
     ask: "Écris la légende de cette photo en tenant compte du contexte.",
@@ -151,6 +177,9 @@ const LABELS = {
     photo: "Context for this photo",
     date: "Date taken",
     gps: "GPS position (latitude, longitude)",
+    people: "People in the photo",
+    me: 'the owner: "me"',
+    relation: (r: string) => `the owner's "${r}"`,
     previous: "Previous caption",
     feedback: "User feedback",
     ask: "Write the caption for this photo, taking the context into account.",
@@ -167,6 +196,12 @@ export function userText(input: DescribeInput): string {
   const photo = input.photoContext?.trim();
   if (global) lines.push(`${L.global} : ${global}`);
   if (photo) lines.push(`${L.photo} : ${photo}`);
+  if (input.people?.length) {
+    const who = input.people.map((p) =>
+      p.me ? `${p.name} (${L.me})` : p.relation ? `${p.name} (${L.relation(p.relation)})` : p.name,
+    );
+    lines.push(`${L.people} : ${who.join(", ")}`);
+  }
   if (input.date) {
     const date = new Date(input.date).toLocaleDateString(L.locale, { day: "numeric", month: "long", year: "numeric" });
     lines.push(`${L.date} : ${date}`);
@@ -235,7 +270,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
     const response = await client.messages.create({
       model,
       max_tokens: MAX_TOKENS,
-      system: systemPrompt(input.lang, input.style, input.tones, input.examples),
+      system: systemPrompt(input.lang, input.style, input.tones, input.examples, Boolean(input.people?.length)),
       output_config: { format: CAPTION_FORMAT },
       messages: [
         {

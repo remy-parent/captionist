@@ -1,5 +1,6 @@
-import type { Lang, PhotoDto, Style, Tone } from "../../../src/shared/types";
-import { Chip, formatMeta, Segmented, StatusChip, Thumb, ToneChecks } from "../ui";
+import type { Lang, PeopleInfo, PhotoDto, Profile, Style, Tone } from "../../../src/shared/types";
+import { Chip, formatMeta, PeopleEditor, Segmented, StatusChip, Thumb, ToneChecks } from "../ui";
+import { WhoIsWho } from "./WhoIsWho";
 
 export type Settings = { globalContext: string; includeMeta: boolean; style: Style; lang: Lang; tones: Tone[] };
 
@@ -17,6 +18,12 @@ type Props = {
   /** Number of saved style examples (captions the user rewrote). */
   examples: number;
   onForgetExamples: () => void;
+  profile: Profile;
+  peopleInfo: PeopleInfo;
+  onSaveProfile: (profile: Profile) => Promise<void>;
+  /** Names used for a photo (edited, from its draft, or from Photos). */
+  peopleOf: (photo: PhotoDto) => string[];
+  onPeople: (id: string, names: string[]) => void;
   onLoad: () => void;
   onGenerate: () => void;
 };
@@ -64,6 +71,7 @@ export function Select(p: Props) {
                   </span>
                 </div>
                 <div className="muted small">{formatMeta(photo) || "no date or location"}</div>
+                {p.peopleOf(photo).length > 0 ? <div className="small">{p.peopleOf(photo).join(" · ")}</div> : null}
                 {photo.error ? <div className="error small">{photo.error}</div> : null}
               </div>
             </button>
@@ -144,8 +152,13 @@ export function Select(p: Props) {
             value={selected ? (p.perPhoto[selected.id] ?? "") : ""}
             onChange={(e) => selected && p.onPerPhoto(selected.id, e.target.value)}
           />
-          <span className="muted small">Names come from you: Claude doesn't identify people.</span>
+          <span className="muted small">Names come from Photos and from you: Claude doesn't identify people.</span>
+          {selected && !selected.error ? (
+            <PeopleEditor names={p.peopleOf(selected)} known={p.peopleInfo.known} onChange={(names) => p.onPeople(selected.id, names)} />
+          ) : null}
         </div>
+
+        <WhoIsWho profile={p.profile} people={p.peopleInfo} onSave={p.onSaveProfile} />
 
         <button
           type="button"

@@ -6,7 +6,8 @@ import type {
   ExamplesResponse,
   GenerateEvent,
   GenerateRequest,
-  PhotoDto,
+  PhotosResponse,
+  Profile,
   SelectionProgress,
 } from "../../src/shared/types";
 
@@ -55,8 +56,14 @@ async function generate(req: GenerateRequest, onEvent: (event: GenerateEvent) =>
 
 export const api = {
   config: () => get<ConfigResponse>("/api/config"),
-  photos: () => get<{ photos: PhotoDto[] }>("/api/photos"),
-  loadSelection: () => post<{ photos: PhotoDto[] }>("/api/selection"),
+  photos: () => get<PhotosResponse>("/api/photos"),
+  loadSelection: () => post<PhotosResponse>("/api/selection"),
+  profile: () => get<{ profile: Profile }>("/api/profile"),
+  saveProfile: async (profile: Profile) => {
+    const res = await fetch("/api/profile", { ...postInit(profile), method: "PUT" });
+    if (!res.ok) throw await failure(res);
+    return (await res.json()) as { profile: Profile };
+  },
   selectionProgress: () => get<SelectionProgress>("/api/selection/progress"),
   /** `examples`: number of style examples saved after this edit. */
   saveDraft: (patch: DraftPatch) => post<{ draft: DraftDto; examples: number }>("/api/draft", patch),

@@ -2,12 +2,13 @@ import Anthropic from "@anthropic-ai/sdk";
 import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { describeImage } from "../../core/claude.js";
+import { describeImage, type PersonInPhoto } from "../../core/claude.js";
 import { mapPool } from "../../core/pool.js";
-import { normalizeTones, type GenerateRequest } from "../../shared/types.js";
+import { normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
 import { examplesFor } from "../examples.js";
+import { getProfile } from "../profile.js";
 import { currentSession } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
 
@@ -29,6 +30,15 @@ generateRoutes.post("/generate", async (c) => {
     const own = normalizeTones(req.perPhotoTones?.[id]);
     return own.length > 0 ? own : generalTones;
   };
+  // The owner and their relations, matched by name (case-insensitive)
+  const profile = getProfile();
+  const withRelations = (names: string[]): PersonInPhoto[] =>
+    names.map((name) => {
+      const key = name.toLowerCase();
+      if (profile.me && profile.me.toLowerCase() === key) return { name, me: true };
+      const relation = profile.relations.find((r) => r.name.toLowerCase() === key)?.label;
+      return relation ? { name, relation } : { name };
+    });
   const client = (anthropic ??= new Anthropic());
   const targets = s.photos.filter((p) => req.ids.includes(p.id) && p.fullPath);
 
@@ -39,12 +49,15 @@ generateRoutes.post("/generate", async (c) => {
         const feedback = req.feedback?.[p.id];
         const photoContext = req.perPhoto?.[p.id];
         const tones = tonesFor(p.id);
+        // Names edited by the user if sent, otherwise those Photos has
+        const people = req.perPhotoPeople && p.id in req.perPhotoPeople ? normalizeNames(req.perPhotoPeople[p.id]) : p.people;
         const caption = await describeImage(client, MODEL, {
           imageBase64: (await readFile(p.fullPath as string)).toString("base64"),
           lang: req.lang,
           style: req.style,
           tones,
           examples: examplesFor(req.lang, tones),
+          people: withRelations(people),
           globalContext: req.globalContext,
           photoContext,
           date: req.includeMeta ? p.date : null,
@@ -52,7 +65,7 @@ generateRoutes.post("/generate", async (c) => {
           previous: feedback && existing ? existing.caption : undefined,
           feedback,
         });
-        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones });
+        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones, people });
         await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
       } catch (err) {
         await stream.writeSSE({ event: "error", data: JSON.stringify({ type: "error", id: p.id, message: errMsg(err) }) });
