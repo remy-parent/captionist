@@ -1,4 +1,5 @@
-// Minimal fake of the Anthropic Messages API: always returns the same kind of caption and
+// Minimal fake of the Anthropic Messages API: always returns the same kind of caption (as the
+// structured JSON the real API returns for output_config.format) and
 // records every request so tests can assert on the prompt that was actually sent.
 // Push a full response body onto `queue` to return it instead of the next default caption.
 import http from "node:http";
@@ -16,6 +17,7 @@ export function startMockAnthropic() {
       calls.push({
         model: json.model,
         maxTokens: json.max_tokens,
+        format: json.output_config?.format,
         system: String(json.system),
         imageType: blocks.find((b) => b.type === "image")?.source?.media_type,
         text: blocks.find((b) => b.type === "text")?.text ?? "",
@@ -28,7 +30,7 @@ export function startMockAnthropic() {
           type: "message",
           role: "assistant",
           model: json.model,
-          content: [{ type: "text", text: `Test caption ${n}.` }],
+          content: [{ type: "text", text: JSON.stringify({ caption: `Test caption ${n}.` }) }],
           stop_reason: "end_turn",
           stop_sequence: null,
           usage: { input_tokens: 1, output_tokens: 1 },

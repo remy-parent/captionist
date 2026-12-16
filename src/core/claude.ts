@@ -133,31 +133,81 @@ export function userText(input: DescribeInput): string {
 // The caption's length is set by the system prompt, not by this cap.
 const MAX_TOKENS = 4000;
 
-export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<string> {
-  const response = await client.messages.create({
-    model,
-    max_tokens: MAX_TOKENS,
-    system: systemPrompt(input.lang, input.style, input.tones),
-    messages: [
-      {
-        role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: input.imageBase64 } },
-          { type: "text", text: userText(input) },
-        ],
-      },
-    ],
-  });
-  const text = response.content
-    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-    .join("")
+// The answer must be JSON with a single "caption" field (structured outputs): the model can't put a
+// draft, a self-correction or comments next to the caption. Its reasoning stays in thinking blocks.
+const CAPTION_FORMAT = {
+  type: "json_schema",
+  schema: {
+    type: "object",
+    properties: { caption: { type: "string", description: "The final caption only, on a single line." } },
+    required: ["caption"],
+    additionalProperties: false,
+  },
+} as const;
+
+/** Above this, a caption is not "one punchy line" / "2 to 3 sentences": something leaked. */
+const MAX_WORDS: Record<Style, number> = { short: 30, rich: 120 };
+
+/**
+ * Safety net on the caption text: strips markdown and wrapping quotes, and rejects (null) anything
+ * that isn't a single line of a plausible length, such as a draft followed by a correction.
+ */
+export function cleanCaption(raw: string, style: Style): string | null {
+  const text = raw.trim();
+  if (!text || /[\r\n]/.test(text)) return null;
+  const cleaned = text
+    .replace(/\*\*|__|[*`]/g, "") // bold, italics, code
+    .replace(/^(#+|>|[-•])\s+/, "") // heading, quote or list marker
+    .replace(/^["“«]\s*(.*?)\s*["”»]$/, "$1") // wrapping quotation marks
+    .replace(/\s+/g, " ")
     .trim();
-  if (!text) {
+  if (!cleaned || cleaned.split(" ").length > MAX_WORDS[style]) return null;
+  return cleaned;
+}
+
+/** The caption from a structured response, or null if it is missing, malformed or fails cleanCaption. */
+function captionOf(text: string, style: Style): string | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const caption = (parsed as { caption?: unknown } | null)?.caption;
+    return typeof caption === "string" ? cleanCaption(caption, style) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<string> {
+  // One retry when the caption isn't a single clean line (the model's output varies between calls)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const response = await client.messages.create({
+      model,
+      max_tokens: MAX_TOKENS,
+      system: systemPrompt(input.lang, input.style, input.tones),
+      output_config: { format: CAPTION_FORMAT },
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: input.imageBase64 } },
+            { type: "text", text: userText(input) },
+          ],
+        },
+      ],
+    });
+    // Checked before parsing: a refusal or a cut-off answer doesn't follow the schema
     if (response.stop_reason === "refusal") {
       const category = response.stop_details?.category;
       throw new Error(`the model declined to caption this photo (refusal${category ? `: ${category}` : ""})`);
     }
-    throw new Error(`no caption in the response (stop_reason: ${response.stop_reason})`);
+    const text = response.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("")
+      .trim();
+    if (!text || response.stop_reason === "max_tokens") {
+      throw new Error(`no caption in the response (stop_reason: ${response.stop_reason})`);
+    }
+    const caption = captionOf(text, input.style);
+    if (caption) return caption;
   }
-  return text;
+  throw new Error("the caption was not a single short line, even after a retry");
 }

@@ -25,6 +25,8 @@ const getJson = async (url) => (await fetch(base + url)).json();
 const postJson = async (url, body) => (await fetch(base + url, post(body))).json();
 const readSets = () => (fs.existsSync(setLog) ? fs.readFileSync(setLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 const draftOf = (list, id) => list.find((p) => p.id === id)?.draft;
+// A scripted model answer (text block) for mock.queue
+const reply = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, stop_details: null, usage: { input_tokens: 1, output_tokens: 1 } });
 
 async function generate(body) {
   const res = await fetch(base + "/api/generate", post(body));
@@ -275,5 +277,64 @@ describe("draft → review → commit workflow", () => {
     assert.equal(events[0].message, "no caption in the response (stop_reason: max_tokens)");
     assert.ok(mock.calls.at(-1).maxTokens >= 4000, "leaves room for thinking");
     assert.deepEqual(draftOf((await getJson("/api/photos")).photos, p1.id), before, "the existing draft is untouched");
+  });
+
+  describe("caption output (structured, single line)", () => {
+    const one = async (p) => {
+      const before = mock.calls.length;
+      const events = await generate({ ids: [p.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {} });
+      return { events, calls: mock.calls.length - before };
+    };
+
+    it("asks for JSON with a single caption field", async () => {
+      await one(photos[0]);
+      const { format } = mock.calls.at(-1);
+      assert.equal(format.type, "json_schema");
+      assert.deepEqual(format.schema.required, ["caption"]);
+      assert.deepEqual(Object.keys(format.schema.properties), ["caption"]);
+      assert.equal(format.schema.additionalProperties, false);
+    });
+
+    it("strips markdown and wrapping quotes from the caption", async () => {
+      mock.queue.push(reply(JSON.stringify({ caption: "« **Hum, du chocolat pour moi** 🍫 »" })));
+      const { events, calls } = await one(photos[0]);
+      assert.equal(calls, 1);
+      assert.equal(events[0].draft.caption, "Hum, du chocolat pour moi 🍫");
+    });
+
+    it("retries once when reasoning leaks into the caption, and keeps the clean retry", async () => {
+      const leaky = "Hum, du chocolat pour moi.\nHmm, wait: I must keep it French and short...\n**Du chocolat, enfin !**";
+      mock.queue.push(reply(JSON.stringify({ caption: leaky })));
+      const { events, calls } = await one(photos[0]);
+      assert.equal(calls, 2, "one retry");
+      assert.equal(events[0].type, "draft");
+      assert.match(events[0].draft.caption, /^Test caption \d+\.$/);
+    });
+
+    it("retries once when the answer is not the expected JSON", async () => {
+      mock.queue.push(reply("Here is the caption: Du chocolat pour moi"));
+      const { events, calls } = await one(photos[0]);
+      assert.equal(calls, 2);
+      assert.equal(events[0].type, "draft");
+    });
+
+    it("gives up after one retry without touching the existing draft", async () => {
+      const [p1] = photos;
+      const before = draftOf((await getJson("/api/photos")).photos, p1.id);
+      const tooLong = "Du chocolat ".repeat(20).trim(); // 40 words for a short caption
+      mock.queue.push(reply(JSON.stringify({ caption: "Brouillon.\nVersion finale." })), reply(JSON.stringify({ caption: tooLong })));
+      const { events, calls } = await one(p1);
+      assert.equal(calls, 2);
+      assert.deepEqual(events.map((e) => e.type), ["error", "done"]);
+      assert.equal(events[0].message, "the caption was not a single short line, even after a retry");
+      assert.deepEqual(draftOf((await getJson("/api/photos")).photos, p1.id), before);
+    });
+
+    it("does not retry a refusal", async () => {
+      mock.queue.push({ ...reply(""), content: [], stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber", explanation: null } });
+      const { events, calls } = await one(photos[0]);
+      assert.equal(calls, 1);
+      assert.equal(events[0].message, "the model declined to caption this photo (refusal: cyber)");
+    });
   });
 });
