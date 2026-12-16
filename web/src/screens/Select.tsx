@@ -116,6 +116,9 @@ export function Select(p: Props) {
           <span className="muted small">
             Checked for every photo; you can change them per photo when reviewing. Several tones are blended into one caption.
           </span>
+          {settings.tones.includes("obvious") && settings.style === "rich" ? (
+            <span className="muted small">Obvious is always one line, even with the Rich style.</span>
+          ) : null}
         </div>
 
         <hr />

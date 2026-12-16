@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { DEFAULT_TONES, normalizeTones, type Lang, type Style, type Tone } from "../shared/types.js";
+import { DEFAULT_TONES, effectiveStyle, normalizeTones, type Lang, type Style, type Tone } from "../shared/types.js";
 
 export const DEFAULT_MODEL = "claude-haiku-5-5";
 
@@ -11,6 +11,10 @@ const TONE_TEXT: Record<Lang, Record<Tone, string>> = {
     nostalgic: "nostalgique (le temps qui passe, un souvenir qu'on chérit déjà)",
     deadpan: "pince-sans-rire (humour à froid, faussement sérieux, en litote)",
     poetic: "poétique (une image, un rythme, des mots choisis, sans grandiloquence)",
+    obvious:
+      "évidence (énoncer l'évidence avec un sérieux total, à plat et au pied de la lettre : l'humour vient de dire ce que tout le monde voit déjà ; " +
+      "par exemple « Un gâteau. Sur une table. Pour moi. », ou « Moi, avec des lunettes fumées, devant la Bonne Mère à Marseille. » quand le contexte dit Marseille ; " +
+      "n'en reprends ni les mots ni les lieux)",
   },
   en: {
     funny: "funny (a wink, an amusing punchline)",
@@ -18,13 +22,28 @@ const TONE_TEXT: Record<Lang, Record<Tone, string>> = {
     nostalgic: "nostalgic (time passing, a memory already cherished)",
     deadpan: "deadpan (dry, mock-serious understatement)",
     poetic: "poetic (an image, a rhythm, chosen words, never grandiose)",
+    obvious:
+      "obvious (state the obvious with total seriousness, flat and literal: the humour comes from saying what everyone can already see; " +
+      'e.g. "A cake. On a table. For me." or "Me, in sunglasses, in front of Notre-Dame de la Garde in Marseille." when the context says Marseille; ' +
+      "don't reuse those words or places)",
   },
 };
 
-function toneLine(lang: Lang, tones: Tone[]): string {
+function usedTones(tones: Tone[]): Tone[] {
   const list = normalizeTones(tones);
-  const used = list.length > 0 ? list : DEFAULT_TONES;
-  const parts = used.map((t) => TONE_TEXT[lang][t]);
+  return list.length > 0 ? list : DEFAULT_TONES;
+}
+
+function toneLine(lang: Lang, used: Tone[]): string {
+  const text = TONE_TEXT[lang];
+  const others = used.filter((t) => t !== "obvious").map((t) => text[t]);
+  if (used.includes("obvious") && others.length > 0) {
+    // Obvious sets the structure; the other tones only add a hint
+    return lang === "en"
+      ? `Tone: ${text.obvious}. Keep its literal, matter-of-fact structure and add a hint of: ${others.join("; ")}.`
+      : `Ton : ${text.obvious}. Garde sa structure littérale et factuelle, et ajoutes-y une pointe de : ${others.join(" ; ")}.`;
+  }
+  const parts = used.map((t) => text[t]);
   if (lang === "en") {
     return used.length === 1 ? `Tone: ${parts[0]}.` : `Blend these tones into a single caption: ${parts.join("; ")}.`;
   }
@@ -32,15 +51,20 @@ function toneLine(lang: Lang, tones: Tone[]): string {
 }
 
 export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_TONES): string {
+  const used = usedTones(tones);
+  const obvious = used.includes("obvious");
+  const short = effectiveStyle(style, used) === "short";
   if (lang === "en") {
-    const length = style === "short" ? "one short, punchy line, about 15 words at most" : "2 to 3 sentences";
     return [
       "You write the caption for a photo the way its owner would comment on it when posting it on social media. " +
-        "Don't describe the picture or list what's in it: react to the moment, to what it says or how it feels. " +
-        'For example, for chocolate on a table, not "Chocolate on a table" but something like "Mmm, chocolate for me" (don\'t reuse that wording).',
-      "Write in English, in the first person (I, we, me), in a spontaneous, warm, human tone.",
-      toneLine(lang, tones),
-      `Length: ${length}.`,
+        (obvious
+          ? "State what is plain to see, literally and with unshakable seriousness, as if it were crucial news. " +
+            "No detailed inventory: two or three obvious facts are enough."
+          : "Don't describe the picture or list what's in it: react to the moment, to what it says or how it feels. " +
+            'For example, for chocolate on a table, not "Chocolate on a table" but something like "Mmm, chocolate for me" (don\'t reuse that wording).'),
+      `Write in English, in the first person (I, we, me), in a ${obvious ? "flat, literal, mock-solemn" : "spontaneous, warm, human"} tone.`,
+      toneLine(lang, used),
+      `Length: ${obvious ? "a single short line, about 15 words at most" : short ? "one short, punchy line, about 15 words at most" : "2 to 3 sentences"}.`,
       "If context is given (who, where, why), start from it.",
       "No hashtags, at most one emoji, no quotation marks.",
       "Never invent a name or a place: only use those given in the context, or text clearly legible in the photo. " +
@@ -48,15 +72,17 @@ export function systemPrompt(lang: Lang, style: Style, tones: Tone[] = DEFAULT_T
       "Reply with the caption only.",
     ].join("\n");
   }
-  const length = style === "short" ? "une seule phrase courte et percutante, une quinzaine de mots maximum" : "2 à 3 phrases";
   return [
     "Tu écris la légende d'une photo comme son propriétaire la commenterait en la publiant sur un réseau social. " +
-      "Ne décris pas l'image et n'énumère pas ce qu'on y voit : réagis au moment, à ce qu'il raconte ou à ce qu'il fait ressentir. " +
-      "Par exemple, pour du chocolat sur une table, pas « Du chocolat sur une table » mais plutôt « Hum, du chocolat pour moi » (n'en reprends pas la formule).",
-    "Écris en français, à la première personne (je, on, moi), sur un ton spontané, chaleureux et humain. " +
+      (obvious
+        ? "Tu énonces ce qui saute aux yeux, au pied de la lettre et avec un sérieux imperturbable, comme si c'était une information capitale. " +
+          "Pas d'inventaire détaillé : deux ou trois évidences suffisent."
+        : "Ne décris pas l'image et n'énumère pas ce qu'on y voit : réagis au moment, à ce qu'il raconte ou à ce qu'il fait ressentir. " +
+          "Par exemple, pour du chocolat sur une table, pas « Du chocolat sur une table » mais plutôt « Hum, du chocolat pour moi » (n'en reprends pas la formule)."),
+    `Écris en français, à la première personne (je, on, moi), sur un ton ${obvious ? "à plat, littéral, faussement solennel" : "spontané, chaleureux et humain"}. ` +
       "Préfère « on » ou des tournures neutres plutôt que d'accorder au masculin ou au féminin.",
-    toneLine(lang, tones),
-    `Longueur : ${length}.`,
+    toneLine(lang, used),
+    `Longueur : ${obvious ? "une seule ligne courte, une quinzaine de mots maximum" : short ? "une seule phrase courte et percutante, une quinzaine de mots maximum" : "2 à 3 phrases"}.`,
     "Si un contexte est fourni (qui, où, pourquoi), pars de lui en priorité.",
     "Pas de hashtags, au maximum un emoji, pas de guillemets.",
     "N'invente jamais de prénom ni de lieu : n'utilise que ceux du contexte, ou un texte clairement lisible sur la photo. " +
@@ -206,7 +232,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
     if (!text || response.stop_reason === "max_tokens") {
       throw new Error(`no caption in the response (stop_reason: ${response.stop_reason})`);
     }
-    const caption = captionOf(text, input.style);
+    const caption = captionOf(text, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)));
     if (caption) return caption;
   }
   throw new Error("the caption was not a single short line, even after a retry");

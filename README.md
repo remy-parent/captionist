@@ -20,7 +20,7 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Draft → review → commit.** Nothing touches the library until a caption is explicitly approved.
 - **Context you control.** Batch-level and per-photo notes are sent with the image. Claude is instructed never to identify people; names only come from your notes.
 - **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
-- **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
+- **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic, Obvious. Obvious states the obvious with total seriousness ("A cake. On a table. For me.") and is always one short line; blended with other tones, it keeps its literal structure and takes a hint of them. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
 - **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
 - **Resumable.** Drafts persist in `~/.captionist/drafts.json`, so closing the tab loses nothing.
@@ -60,7 +60,7 @@ npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to
 | --- | --- | --- |
 | `--lang fr\|en` | `fr` | Caption language |
 | `--style short\|rich` | `short` | Caption length |
-| `--tones a,b` | `funny` | Comma-separated tones, blended into one caption: `funny`, `tender`, `nostalgic`, `deadpan`, `poetic` |
+| `--tones a,b` | `funny` | Comma-separated tones, blended into one caption: `funny`, `tender`, `nostalgic`, `deadpan`, `poetic`, `obvious` |
 | `--context "…"` | – | Context applied to the whole batch |
 | `--with-meta` | off | Send date and GPS position as hints |
 | `--model` | `claude-haiku-5-5` | Claude model |

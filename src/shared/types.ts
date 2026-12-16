@@ -6,7 +6,7 @@ export type Style = "short" | "rich";
 export type DraftStatus = "draft" | "approved" | "skipped" | "written";
 
 /** Caption tones, in display order. Several can be blended into one caption. */
-export const TONES = ["funny", "tender", "nostalgic", "deadpan", "poetic"] as const;
+export const TONES = ["funny", "tender", "nostalgic", "deadpan", "poetic", "obvious"] as const;
 export type Tone = (typeof TONES)[number];
 export const TONE_LABELS: Record<Tone, string> = {
   funny: "Funny",
@@ -14,8 +14,14 @@ export const TONE_LABELS: Record<Tone, string> = {
   nostalgic: "Nostalgic",
   deadpan: "Deadpan",
   poetic: "Poetic",
+  obvious: "Obvious",
 };
 export const DEFAULT_TONES: Tone[] = ["funny"];
+
+/** Obvious is always one short line, whatever the chosen style. */
+export function effectiveStyle(style: Style, tones: readonly Tone[]): Style {
+  return tones.includes("obvious") ? "short" : style;
+}
 
 /** Known tones only, without duplicates, in display order (may be empty). */
 export function normalizeTones(value: unknown): Tone[] {

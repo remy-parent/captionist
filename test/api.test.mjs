@@ -251,6 +251,40 @@ describe("draft → review → commit workflow", () => {
     assert.deepEqual(saved[p2.id].tones, ["funny", "nostalgic"], "tones are stored with the draft");
   });
 
+  it("Obvious states the obvious, is always one line, and keeps its structure when blended", async () => {
+    const [p1, p2] = photos;
+    await generate({
+      ids: [p1.id, p2.id], globalContext: "", includeMeta: false, style: "rich", lang: "fr",
+      tones: ["obvious"], perPhoto: { [p1.id]: "photo un", [p2.id]: "photo deux" },
+      perPhotoTones: { [p2.id]: ["tender", "obvious"] },
+    });
+    const call = (word) => mock.calls.findLast((c) => c.text.includes(word)).system;
+    const alone = call("photo un");
+    assert.match(alone, /^Ton : évidence \(énoncer l'évidence/m);
+    assert.match(alone, /Tu énonces ce qui saute aux yeux/);
+    assert.ok(!alone.includes("Ne décris pas"), "the 'don't describe' rule is replaced");
+    assert.match(alone, /^Longueur : une seule ligne courte/m, "one line even with the rich style");
+    assert.match(call("photo deux"), /Garde sa structure littérale et factuelle, et ajoutes-y une pointe de : tendre \(/);
+    assert.deepEqual(draftOf((await getJson("/api/photos")).photos, p2.id).tones, ["tender", "obvious"]);
+  });
+
+  it("applies the one-line length limit to Obvious even with the rich style", async () => {
+    const [p1] = photos;
+    const fortyWords = "Une table ".repeat(20).trim();
+    const body = { ids: [p1.id], globalContext: "", includeMeta: false, style: "rich", lang: "fr", perPhoto: {} };
+    mock.queue.push(reply(JSON.stringify({ caption: fortyWords })));
+    let before = mock.calls.length;
+    const rich = await generate({ ...body, tones: ["funny"] });
+    assert.equal(mock.calls.length - before, 1, "40 words are fine for a rich caption");
+    assert.equal(rich[0].draft.caption, fortyWords);
+
+    mock.queue.push(reply(JSON.stringify({ caption: fortyWords })));
+    before = mock.calls.length;
+    const obvious = await generate({ ...body, tones: ["obvious"] });
+    assert.equal(mock.calls.length - before, 2, "too long for Obvious: retried");
+    assert.equal(obvious[0].type, "draft");
+  });
+
   it("requires at least one valid tone", async () => {
     const [p1] = photos;
     const calls = mock.calls.length;
