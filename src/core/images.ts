@@ -1,0 +1,40 @@
+import { execFile } from "node:child_process";
+import { mkdir, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { exportRendered, type PhotoRef } from "./photos.js";
+
+const execFileAsync = promisify(execFile);
+
+export type PreparedImage = { fullPath: string; thumbPath: string | null };
+
+/**
+ * Exports the photo from Photos (rendered JPEG) into workDir/<index>/, then
+ * resizes it with sips (bundled with macOS): 1568px max for Claude,
+ * 480px for the UI thumbnail.
+ */
+export async function prepareImage(
+  ref: PhotoRef,
+  workDir: string,
+  index: number,
+  withThumb: boolean,
+): Promise<PreparedImage> {
+  // One subfolder per photo: avoids filename collisions on export
+  const dir = join(workDir, String(index));
+  await mkdir(dir, { recursive: true });
+  await exportRendered(ref.id, dir);
+
+  const exported = (await readdir(dir)).find((f) => /\.(jpe?g|png|heic)$/i.test(f));
+  if (!exported) throw new Error("nothing exported (video? original only in iCloud?)");
+  const source = join(dir, exported);
+
+  const fullPath = join(dir, "full.jpg");
+  await execFileAsync("sips", ["-Z", "1568", "-s", "format", "jpeg", source, "--out", fullPath]);
+
+  let thumbPath: string | null = null;
+  if (withThumb) {
+    thumbPath = join(dir, "thumb.jpg");
+    await execFileAsync("sips", ["-Z", "480", "-s", "format", "jpeg", source, "--out", thumbPath]);
+  }
+  return { fullPath, thumbPath };
+}

@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+// Stand-in for macOS `sips`: copies the input to the --out path instead of resizing.
+import fs from "node:fs";
+
+const a = process.argv.slice(2);
+const out = a.indexOf("--out");
+fs.copyFileSync(a[out - 1], a[out + 1]);

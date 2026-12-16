@@ -1,0 +1,35 @@
+import { Hono } from "hono";
+import type { DraftDto, DraftPatch } from "../../shared/types.js";
+import { commitApproved, undoWritten } from "../drafts-service.js";
+import { currentSession } from "../session.js";
+import { getDraft, patchDraft } from "../store.js";
+
+export const draftRoutes = new Hono();
+
+// Edit / approve / "Skip" a draft. Writes nothing to Photos.
+draftRoutes.post("/draft", async (c) => {
+  const body = await c.req.json<DraftPatch>();
+  const current = getDraft(body.id);
+  if (!current) return c.json({ error: "Unknown draft." }, 404);
+  const patch: Partial<DraftDto> = {};
+  if (typeof body.caption === "string") patch.caption = body.caption;
+  if (typeof body.photoContext === "string") patch.photoContext = body.photoContext;
+  if (body.status === "draft" || body.status === "approved" || body.status === "skipped") patch.status = body.status;
+  // Text edited after writing: it will have to be written to Photos again
+  if (patch.caption !== undefined && current.status === "written" && patch.status === undefined) patch.status = "approved";
+  return c.json({ draft: await patchDraft(body.id, patch) });
+});
+
+// Write to Photos: approved drafts only.
+draftRoutes.post("/commit", async (c) => {
+  if (!currentSession()) return c.json({ error: "No selection loaded." }, 400);
+  const body = await c.req.json<{ ids?: string[] }>().catch(() => ({}) as { ids?: string[] });
+  return c.json(await commitApproved(body.ids));
+});
+
+// Undo: restores the original description and sets the draft back to "approved".
+draftRoutes.post("/undo", async (c) => {
+  if (!currentSession()) return c.json({ error: "No selection loaded." }, 400);
+  const body = await c.req.json<{ ids: string[] }>();
+  return c.json(await undoWritten(body.ids));
+});

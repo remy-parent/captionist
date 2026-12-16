@@ -1,0 +1,218 @@
+// Integration tests for the local API: real server process, fake `osascript`/`sips`, fake Anthropic.
+// Run with `npm test`. They cover the Node side only; the JXA layer needs a real Mac (see README).
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { startMockAnthropic } from "./mock-anthropic.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+let base;
+let mock;
+let child;
+let tmp;
+let setLog;
+let serverOutput = "";
+let photos; // from POST /api/selection
+
+const post = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const getJson = async (url) => (await fetch(base + url)).json();
+const postJson = async (url, body) => (await fetch(base + url, post(body))).json();
+const readSets = () => (fs.existsSync(setLog) ? fs.readFileSync(setLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+const draftOf = (list, id) => list.find((p) => p.id === id)?.draft;
+
+async function generate(body) {
+  const res = await fetch(base + "/api/generate", post(body));
+  assert.equal(res.status, 200);
+  return [...(await res.text()).matchAll(/^data: (.*)$/gm)].map((m) => JSON.parse(m[1]));
+}
+
+// fetch() (undici) silently drops a custom Host header, so use node:http for that check.
+function statusWithHost(host) {
+  return new Promise((resolve, reject) => {
+    http.get(`${base}/api/config`, { headers: { Host: host } }, (res) => (res.resume(), resolve(res.statusCode))).on("error", reject);
+  });
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+before(async () => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pd-test-"));
+  setLog = path.join(tmp, "set.log");
+  mock = await startMockAnthropic();
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
+    cwd: root,
+    env: {
+      ...process.env,
+      PATH: `${path.join(root, "test/fixtures/bin")}${path.delimiter}${process.env.PATH}`,
+      PORT: String(port),
+      CAPTIONIST_NO_OPEN: "1",
+      CAPTIONIST_TEST_SETLOG: setLog,
+      CAPTIONIST_DRAFTS: path.join(tmp, "drafts.json"),
+      ANTHROPIC_BASE_URL: mock.url,
+      ANTHROPIC_API_KEY: "test",
+      NO_PROXY: "127.0.0.1,localhost",
+      no_proxy: "127.0.0.1,localhost",
+    },
+  });
+  child.stdout.on("data", (d) => (serverOutput += d));
+  child.stderr.on("data", (d) => (serverOutput += d));
+  for (let i = 0; i < 80; i++) {
+    try {
+      await fetch(`${base}/api/config`);
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  throw new Error(`server did not start:\n${serverOutput}`);
+});
+
+after(() => {
+  child?.kill();
+  mock?.server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe("security", () => {
+  it("rejects an unexpected Host header (DNS rebinding)", async () => {
+    assert.equal(await statusWithHost("evil.com"), 403);
+    assert.equal(await statusWithHost(new URL(base).host), 200);
+  });
+
+  it("rejects non-JSON POST bodies (cross-site form posts)", async () => {
+    const res = await fetch(`${base}/api/commit`, { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" });
+    assert.equal(res.status, 415);
+  });
+
+  it("rejects a foreign Origin, accepts the local one", async () => {
+    const headers = (origin) => ({ "content-type": "application/json", origin });
+    const evil = await fetch(`${base}/api/commit`, { method: "POST", headers: headers("http://evil.com"), body: "{}" });
+    assert.equal(evil.status, 403);
+    // Local origin passes the guard and reaches the route (which has no session yet → 400, not 403)
+    const local = await fetch(`${base}/api/commit`, { method: "POST", headers: headers(base), body: "{}" });
+    assert.equal(local.status, 400);
+    assert.match((await local.json()).error, /No selection/);
+  });
+
+  it("serves the built front when web/dist exists", { skip: !fs.existsSync(path.join(root, "web/dist")) && "run `npm run build` first" }, async () => {
+    const res = await fetch(`${base}/`);
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /<title>Captionist<\/title>/);
+  });
+});
+
+describe("draft → review → commit workflow", () => {
+  it("reports the API key and starts with no session", async () => {
+    assert.equal((await getJson("/api/config")).hasApiKey, true);
+    assert.deepEqual((await getJson("/api/photos")).photos, []);
+  });
+
+  it("loads the selection with thumbnails, metadata, and isolates per-photo export errors", async () => {
+    photos = (await postJson("/api/selection", {})).photos;
+    const [p1, p2, p3] = photos;
+    assert.equal(photos.length, 3);
+    assert.ok(p1.thumbUrl && p2.thumbUrl);
+    assert.equal(p3.thumbUrl, null);
+    assert.match(p3.error, /nothing exported/); // video: error is attached to that photo only
+    assert.equal(p2.description, "déjà décrite");
+    assert.equal(p1.location.lat, 38.7223);
+
+    const thumb = await fetch(base + p1.thumbUrl);
+    assert.equal(thumb.status, 200);
+    assert.equal(thumb.headers.get("content-type"), "image/jpeg");
+    assert.equal((await fetch(`${base}/api/thumb/unknown/0`)).status, 404);
+  });
+
+  it("streams drafts over SSE and builds the prompt from context + metadata", async () => {
+    const [p1, p2, p3] = photos;
+    const events = await generate({
+      ids: [p1.id, p2.id, p3.id], globalContext: "Week-end à Lisbonne", includeMeta: true, style: "short", lang: "fr",
+      perPhoto: { [p1.id]: "À gauche : Camille" },
+    });
+    assert.equal(events.filter((e) => e.type === "draft").length, 2); // the video is skipped
+    assert.equal(events.at(-1).type, "done");
+
+    const withContext = mock.calls.find((c) => c.text.includes("À gauche : Camille"));
+    assert.match(withContext.text, /Contexte général : Week-end à Lisbonne/);
+    assert.match(withContext.text, /Date de prise de vue : 12 juillet 2026/);
+    assert.match(withContext.text, /Position GPS \(latitude, longitude\) : 38\.7223, -9\.1393/);
+    assert.ok(mock.calls.every((c) => c.imageType === "image/jpeg" && c.model === "claude-haiku-5-5"));
+    assert.ok(!mock.calls.find((c) => !c.text.includes("Camille")).text.includes("GPS"), "photo 2 has no location");
+
+    const list = (await getJson("/api/photos")).photos;
+    assert.equal(draftOf(list, p1.id).status, "draft");
+    assert.equal(draftOf(list, p1.id).photoContext, "À gauche : Camille");
+  });
+
+  it("lets the user edit and approve a draft, and never lets the client set 'written'", async () => {
+    const [p1] = photos;
+    const res = await postJson("/api/draft", { id: p1.id, caption: "Légende éditée à la main.", status: "approved" });
+    assert.equal(res.draft.status, "approved");
+    assert.equal((await fetch(`${base}/api/draft`, post({ id: "unknown", status: "approved" }))).status, 404);
+    await fetch(`${base}/api/draft`, post({ id: p1.id, status: "written" }));
+    assert.equal(draftOf((await getJson("/api/photos")).photos, p1.id).status, "approved");
+  });
+
+  it("writes only approved drafts to Photos on commit", async () => {
+    const [p1, p2] = photos;
+    assert.deepEqual(readSets(), [], "nothing is written before commit");
+    const c = await postJson("/api/commit", {});
+    assert.deepEqual(c.results, [{ id: p1.id, ok: true }]);
+    assert.deepEqual(readSets(), [{ id: p1.id, text: "Légende éditée à la main." }]);
+    assert.equal(draftOf(c.photos, p1.id).status, "written");
+    assert.equal(draftOf(c.photos, p1.id).previousDescription, null);
+    assert.equal(draftOf(c.photos, p2.id).status, "draft", "unapproved photo is untouched");
+  });
+
+  it("regenerates with feedback, sending the previous caption back to the model", async () => {
+    const [p1] = photos;
+    await generate({ ids: [p1.id], globalContext: "", includeMeta: false, style: "rich", lang: "en", perPhoto: {}, feedback: { [p1.id]: "plus court" } });
+    const last = mock.calls.at(-1);
+    assert.match(last.text, /Previous caption : Légende éditée à la main\./);
+    assert.match(last.text, /User feedback : plus court/);
+    assert.match(last.system, /You write the caption/);
+    assert.ok(!last.text.includes("GPS"));
+    const d = draftOf((await getJson("/api/photos")).photos, p1.id);
+    assert.equal(d.status, "draft");
+    assert.equal(d.previousDescription, null, "the original description is kept for undo");
+  });
+
+  it("undoes writes by restoring the original descriptions", async () => {
+    const [p1, p2] = photos;
+    await postJson("/api/draft", { id: p2.id, status: "approved" });
+    await postJson("/api/draft", { id: p1.id, status: "approved" });
+    const c = await postJson("/api/commit", {});
+    assert.ok(c.results.length === 2 && c.results.every((r) => r.ok));
+
+    const u = await postJson("/api/undo", { ids: [p1.id, p2.id] });
+    assert.equal(u.results.length, 2);
+    const last = readSets().slice(-2);
+    assert.deepEqual(last.find((s) => s.id === p1.id), { id: p1.id, text: "" });
+    assert.deepEqual(last.find((s) => s.id === p2.id), { id: p2.id, text: "déjà décrite" });
+    assert.equal(u.photos.find((p) => p.id === p2.id).description, "déjà décrite");
+  });
+
+  it("flags a written caption as 'approved' again when edited, and persists drafts to disk", async () => {
+    const [p1, p2] = photos;
+    await postJson("/api/commit", {});
+    await postJson("/api/draft", { id: p1.id, caption: "Texte modifié après écriture" });
+    assert.equal(draftOf((await getJson("/api/photos")).photos, p1.id).status, "approved");
+    const saved = JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"));
+    assert.ok(saved[p1.id] && saved[p2.id]);
+  });
+});

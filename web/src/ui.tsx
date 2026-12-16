@@ -1,0 +1,108 @@
+import type { ReactNode } from "react";
+import type { DraftStatus, PhotoDto } from "../../src/shared/types";
+
+export type Step = "select" | "review" | "done";
+
+function formatCoords(lat: number, lon: number): string {
+  return `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? "N" : "S"} ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? "E" : "W"}`;
+}
+
+/** "Jul 12, 2026 · 38.72°N 9.14°W": the date and location Photos exposes. */
+export function formatMeta(p: PhotoDto): string {
+  const parts: string[] = [];
+  if (p.date) parts.push(new Date(p.date).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" }));
+  if (p.location) parts.push(formatCoords(p.location.lat, p.location.lon));
+  return parts.join(" · ");
+}
+
+export const STATUS_LABEL: Record<DraftStatus, string> = {
+  draft: "draft",
+  approved: "approved",
+  skipped: "skipped",
+  written: "written",
+};
+
+const STATUS_TONE: Record<DraftStatus, "draft" | "ok" | "skip"> = {
+  draft: "draft",
+  approved: "ok",
+  skipped: "skip",
+  written: "ok",
+};
+
+export function StatusChip({ status }: { status: DraftStatus }) {
+  return <Chip tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Chip>;
+}
+
+export function Chip({ tone, children }: { tone: "draft" | "ok" | "skip" | "info"; children: ReactNode }) {
+  return <span className={`chip chip-${tone}`}>{children}</span>;
+}
+
+export function Header({
+  step,
+  onStep,
+  children,
+}: {
+  step: Step;
+  onStep: (step: Step) => void;
+  children?: ReactNode;
+}) {
+  const steps: [Step, string][] = [
+    ["select", "1 · Select"],
+    ["review", "2 · Review"],
+    ["done", "3 · Done"],
+  ];
+  return (
+    <header className="topbar">
+      <div className="brand">Captionist</div>
+      <nav className="steps" aria-label="Steps">
+        {steps.map(([s, label]) => (
+          <button
+            key={s}
+            type="button"
+            className={s === step ? "pill pill-active" : "pill"}
+            aria-current={s === step ? "step" : undefined}
+            onClick={() => onStep(s)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="topbar-right">{children}</div>
+    </header>
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: [T, string][];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="seg">
+      {options.map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          aria-pressed={v === value}
+          className={v === value ? "btn btn-dark" : "btn"}
+          onClick={() => onChange(v)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Thumb({ photo }: { photo: PhotoDto }) {
+  if (photo.thumbUrl) return <img className="thumb" src={photo.thumbUrl} alt={photo.filename} loading="lazy" />;
+  return (
+    <div className="thumb thumb-empty" role="img" aria-label={photo.filename}>
+      preview unavailable
+    </div>
+  );
+}

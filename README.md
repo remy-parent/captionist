@@ -1,0 +1,159 @@
+# Captionist
+
+Write captions for the photos you select in **Photos.app** (macOS) with Claude, and **review every caption before anything is written** to your library.
+
+> **Status: alpha.** The Node/TypeScript side is covered by automated tests. The macOS scripting layer (`src/core/photos.jxa.js`) has **not yet been run against a real Photos library** — see [Status and limitations](#status-and-limitations).
+
+## What it does
+
+1. Select photos in Photos.app.
+2. Add context in a local web UI (a note for the whole batch, a note per photo), then let Claude draft one caption per photo.
+3. Edit, approve, regenerate (with feedback) or skip each draft.
+4. Write only the approved captions into Photos. Every write can be undone.
+
+Captions are stored in Photos' own **Description** field, so with iCloud Photos they sync to your other devices.
+
+## Features
+
+- **Draft → review → commit.** Nothing touches the library until a caption is explicitly approved.
+- **Context you control.** Batch-level and per-photo notes are sent with the image. Claude is instructed never to identify people; names only come from your notes.
+- **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
+- **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
+- **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
+- **Resumable.** Drafts persist in `~/.captionist/drafts.json`, so closing the tab loses nothing.
+- **Two styles, two languages.** Short (~15 words) or rich (2–3 sentences); French or English captions.
+- **Headless CLI** for scripting, when you don't need the review step.
+
+The web UI itself is currently in French.
+
+## Requirements
+
+- macOS with Photos.app (the project only works on a Mac: captions can only be written through Photos' AppleScript interface)
+- Node.js 22 or newer
+- An [Anthropic API key](https://console.anthropic.com/)
+
+The first run will trigger a macOS prompt asking whether your terminal may control Photos (Automation permission).
+
+## Quick start
+
+```bash
+git clone <this-repo> && cd captionist
+npm install
+npm run build
+
+export ANTHROPIC_API_KEY=sk-ant-...
+npm start          # opens http://127.0.0.1:4173
+```
+
+Select photos in Photos.app first, then load the selection in the UI.
+
+### CLI (no review step)
+
+```bash
+npm run cli -- --lang en --style rich --context "Trip to Lisbon" --with-meta --dry-run
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--lang fr\|en` | `fr` | Caption language |
+| `--style short\|rich` | `short` | Caption length |
+| `--context "…"` | – | Context applied to the whole batch |
+| `--with-meta` | off | Send date and GPS position as hints |
+| `--model` | `claude-haiku-5-5` | Claude model |
+| `--concurrency` | `3` | Parallel API calls |
+| `--overwrite` | off | Replace existing descriptions (skipped by default) |
+| `--dry-run` | off | Print captions without writing |
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | – | Required for generation |
+| `PORT` | `4173` | Local server port |
+| `CAPTIONIST_MODEL` | `claude-haiku-5-5` | Model used by the UI |
+| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored |
+| `CAPTIONIST_NO_OPEN` | – | Don't open the browser on start |
+| `CAPTIONIST_DEV` | – | Also allow the Vite dev origin (see Development) |
+
+## Architecture
+
+TypeScript end to end. A small Node server orchestrates three things: Photos (through a minimal JXA script), image preparation, and the Claude API. A React front end talks to it over a local JSON API.
+
+### Modules
+
+| Path | Role |
+| --- | --- |
+| `src/core/photos.jxa.js` | The only code that talks to Photos: `list`, `export`, `set` (3 commands) |
+| `src/core/photos.ts` | Typed wrapper that runs the JXA script through `osascript` (must stay next to `photos.jxa.js`) |
+| `src/core/images.ts` | Exports a rendered JPEG and resizes it with `sips` (1568 px for Claude, 480 px thumbnail) |
+| `src/core/claude.ts` | System prompt, user message assembly, Claude API call |
+| `src/core/pool.ts` | Small concurrency-limited worker pool |
+| `src/server/index.ts` | Server entry point: assembles the app, serves the front end, starts and shuts down |
+| `src/server/config.ts` | Port, host, dev mode, model, limits, concurrency, `web/dist` location |
+| `src/server/security.ts` | Host / Origin / JSON-only guard on `/api/*` (CSRF and DNS rebinding) |
+| `src/server/session.ts` | In-memory session: the loaded Photos selection and its prepared images |
+| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo) |
+| `src/server/drafts-service.ts` | `commitApproved` / `undoWritten`: the only code that writes captions to Photos |
+| `src/server/store.ts` | Draft store persisted to `~/.captionist/drafts.json` |
+| `src/shared/` | Code shared by server and front end, with no Node imports: DTO types, `errMsg` |
+| `src/cli/describe.ts` | Headless CLI |
+| `web/` | React 19 + Vite front end (3 screens: selection and context, review, done) |
+| `test/` | Integration tests with fakes for macOS tools and the Anthropic API |
+
+### Design decisions
+
+- **Why Mac only?** Photos exposes captions to AppleScript/JXA only. PhotoKit (iOS and macOS) cannot read or write them, and Photos extensions don't write captions either. iPhone gets the captions through iCloud sync.
+- **Draft and commit are separate.** Generation only produces drafts in a local store; a distinct `commit` call is the only path that writes to Photos, and it writes only `approved` drafts. The client cannot set the `written` status itself.
+- **Minimal scripting surface.** All logic lives in TypeScript; the JXA file is three commands so there's very little untestable code.
+- **Streaming.** Drafts are streamed to the UI over Server-Sent Events as each photo completes (concurrency pool of 3), and a failure on one photo (e.g. a video) doesn't affect the others.
+- **Photos are downscaled** before upload; originals never leave the machine.
+
+## Security and privacy
+
+The local API can write to your Photos library, so it is treated as a sensitive surface.
+
+- Binds to `127.0.0.1` only.
+- `Host` allowlist (defends against DNS rebinding) and `Origin` check on writes.
+- Non-GET requests must be `application/json`, which blocks cross-site form posts.
+- Photo selection is capped at 60 per batch; temporary exports are deleted on shutdown.
+
+What leaves your machine: each photo, downscaled to 1568 px JPEG, plus the text context you typed and (if enabled) its date and GPS position, sent to the Anthropic API. Review Anthropic's data-handling terms if that matters for your library. The API key is read from the environment and never stored.
+
+## Development
+
+```bash
+npm run dev:server   # API with reload, on :4173
+npm run dev:web      # Vite dev server on :5173, proxies /api
+npm run typecheck    # server + web
+npm test             # integration tests (Node's built-in runner)
+```
+
+### Tests
+
+`npm test` starts the real server as a child process and exercises it through HTTP, with:
+
+- fake `osascript` and `sips` executables (`test/fixtures/bin`) standing in for macOS;
+- a fake Anthropic API that records the prompts it receives.
+
+It covers the full workflow (selection, SSE generation, prompt content, edit/approve, commit of approved drafts only, regeneration with feedback, undo, persistence) and the security guards. It deliberately does **not** cover anything that needs a real Mac.
+
+## Status and limitations
+
+- **JXA layer not validated on real macOS.** `list`/`export`/`set` follow Photos' documented scripting dictionary but have only been exercised through test fakes. Property access details (for instance reading `location` or `description` through JXA) are the first thing to check on a real library.
+- The front end is type-checked, built and server-rendered in tests, but its interactive behavior has not been tested in a browser yet.
+- **The real Claude API has not been called yet.** The SDK integration is exercised against a fake API (request shape and prompt content are asserted), so caption quality is unevaluated and there is no eval set.
+- Videos and photos whose original lives only in iCloud may fail to export; they are reported per photo.
+- Single user, local only: no authentication beyond the localhost restrictions.
+
+## Roadmap
+
+- Validate and harden the JXA layer on a real library; add a smoke-test script to run on a Mac.
+- Menu-bar app with a global shortcut (⌥⌘D) to describe the current selection, then open the review UI.
+- `--interactive` terminal review mode.
+- Place names from GPS (reverse geocoding) instead of raw coordinates.
+- UI internationalization; a setting for "review every photo" vs "approve all by default".
+- Caption quality eval on a small labelled set.
+
+## How this was built
+
+Built with AI assistance (Claude), from feasibility research to tests. The process, what was decided by a human versus proposed by the AI, and exactly what was and wasn't verified are documented in [docs/ai-assisted-development.md](docs/ai-assisted-development.md).

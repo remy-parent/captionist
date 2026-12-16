@@ -1,0 +1,62 @@
+import type {
+  CommitResponse,
+  ConfigResponse,
+  DraftDto,
+  DraftPatch,
+  GenerateEvent,
+  GenerateRequest,
+  PhotoDto,
+} from "../../src/shared/types";
+
+async function failure(res: Response): Promise<Error> {
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  return new Error(body?.error ?? `${res.status} ${res.statusText}`);
+}
+
+async function get<T>(path: string): Promise<T> {
+  const res = await fetch(path);
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
+}
+
+function postInit(body: unknown): RequestInit {
+  return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+}
+
+async function post<T>(path: string, body: unknown = {}): Promise<T> {
+  const res = await fetch(path, postInit(body));
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
+}
+
+/** Streaming generation: the server sends one SSE event per photo. */
+async function generate(req: GenerateRequest, onEvent: (event: GenerateEvent) => void): Promise<void> {
+  const res = await fetch("/api/generate", postInit(req));
+  if (!res.ok || !res.body) throw await failure(res);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end = buffer.search(/\r?\n\r?\n/);
+    while (end >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, "");
+      const data = /^data: (.*)$/m.exec(block)?.[1];
+      if (data) onEvent(JSON.parse(data) as GenerateEvent);
+      end = buffer.search(/\r?\n\r?\n/);
+    }
+  }
+}
+
+export const api = {
+  config: () => get<ConfigResponse>("/api/config"),
+  photos: () => get<{ photos: PhotoDto[] }>("/api/photos"),
+  loadSelection: () => post<{ photos: PhotoDto[] }>("/api/selection"),
+  saveDraft: (patch: DraftPatch) => post<{ draft: DraftDto }>("/api/draft", patch),
+  commit: (ids?: string[]) => post<CommitResponse>("/api/commit", { ids }),
+  undo: (ids: string[]) => post<CommitResponse>("/api/undo", { ids }),
+  generate,
+};

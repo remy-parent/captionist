@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+// Stand-in for macOS `osascript`: mimics src/core/photos.jxa.js (list / export / set) so the
+// Node side can be tested on any OS. It does NOT exercise the real Photos scripting layer.
+import fs from "node:fs";
+
+const [cmd, id, arg] = process.argv.slice(5); // osascript -l JavaScript <script> <cmd> <id> <arg>
+// 1x1 JPEG
+const JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
+
+if (cmd === "list") {
+  process.stdout.write(
+    JSON.stringify([
+      { id: "P1/L0/001", filename: "IMG_2041.HEIC", description: null, date: "2026-07-12T17:42:09.000Z", location: { lat: 38.7223, lon: -9.1393 } },
+      { id: "P2/L0/001", filename: "IMG_2042.HEIC", description: "déjà décrite", date: "2026-07-12T18:10:00.000Z", location: null },
+      { id: "P3/L0/001", filename: "IMG_2043.MOV", description: null, date: null, location: null },
+    ]) + "\n",
+  );
+} else if (cmd === "export") {
+  if (!id.startsWith("P3")) fs.writeFileSync(`${arg}/photo.jpeg`, JPEG); // P3 = video: nothing exported
+  process.stdout.write("ok\n");
+} else if (cmd === "set") {
+  fs.appendFileSync(process.env.CAPTIONIST_TEST_SETLOG, JSON.stringify({ id, text: arg }) + "\n");
+  process.stdout.write("ok\n");
+} else {
+  console.error(`unknown command: ${cmd}`);
+  process.exit(1);
+}
