@@ -215,4 +215,21 @@ describe("draft → review → commit workflow", () => {
     const saved = JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"));
     assert.ok(saved[p1.id] && saved[p2.id]);
   });
+
+  it("reports why a response had no caption (thinking used the whole max_tokens)", async () => {
+    const [p1] = photos;
+    mock.queue.push({
+      content: [{ type: "thinking", thinking: "", signature: "sig" }],
+      stop_reason: "max_tokens",
+      stop_sequence: null,
+      stop_details: null,
+      usage: { input_tokens: 1, output_tokens: 4000 },
+    });
+    const before = draftOf((await getJson("/api/photos")).photos, p1.id);
+    const events = await generate({ ids: [p1.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", perPhoto: {} });
+    assert.deepEqual(events.map((e) => e.type), ["error", "done"]);
+    assert.equal(events[0].message, "no caption in the response (stop_reason: max_tokens)");
+    assert.ok(mock.calls.at(-1).maxTokens >= 4000, "leaves room for thinking");
+    assert.deepEqual(draftOf((await getJson("/api/photos")).photos, p1.id), before, "the existing draft is untouched");
+  });
 });

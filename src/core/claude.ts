@@ -87,10 +87,15 @@ export function userText(input: DescribeInput): string {
   return lines.join("\n");
 }
 
+// Room for the model's thinking as well as the caption. claude-haiku-5-5 thinks by default and the
+// thinking counts against max_tokens: with 400, it could use the whole budget and return no text.
+// The caption's length is set by the system prompt, not by this cap.
+const MAX_TOKENS = 4000;
+
 export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<string> {
   const response = await client.messages.create({
     model,
-    max_tokens: 400,
+    max_tokens: MAX_TOKENS,
     system: systemPrompt(input.lang, input.style),
     messages: [
       {
@@ -106,6 +111,12 @@ export async function describeImage(client: Anthropic, model: string, input: Des
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("")
     .trim();
-  if (!text) throw new Error("empty response");
+  if (!text) {
+    if (response.stop_reason === "refusal") {
+      const category = response.stop_details?.category;
+      throw new Error(`the model declined to describe this photo (refusal${category ? `: ${category}` : ""})`);
+    }
+    throw new Error(`no caption in the response (stop_reason: ${response.stop_reason})`);
+  }
   return text;
 }
