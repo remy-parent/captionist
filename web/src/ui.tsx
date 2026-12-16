@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { TONE_LABELS, TONES, type DraftStatus, type PhotoDto, type Tone } from "../../src/shared/types";
+import { TONE_LABELS, TONES, type DraftStatus, type PhotoDto, type SelectionProgress, type Tone } from "../../src/shared/types";
 
 export type Step = "select" | "review" | "done";
 
@@ -142,5 +142,31 @@ export function ToneChecks({
         })}
       </div>
     </fieldset>
+  );
+}
+
+/** Shown in place of the screen while the selection is read from Photos. */
+export function LoadingPanel({ progress, slow }: { progress: SelectionProgress | null; slow: boolean }) {
+  const exporting = progress?.phase === "exporting" && progress.total > 0;
+  return (
+    <main className="loading" aria-busy="true">
+      <div className="panel-card loading-card" role="status" aria-live="polite">
+        <div className="spinner" aria-hidden="true" />
+        <div>
+          <h1>Reading the selection from Photos…</h1>
+          <p className="muted">
+            {exporting
+              ? `${progress.ready} / ${progress.total} photo${progress.total !== 1 ? "s" : ""} ready`
+              : "Asking Photos for the selected photos"}
+          </p>
+          {slow ? (
+            <p className="hint">
+              This is taking a while. Photos may be waiting for a permission: look for a dialog in Photos, or allow this app
+              in System Settings › Privacy &amp; Security › Automation. RAW files (.DNG) are also slower to export.
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </main>
   );
 }

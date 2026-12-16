@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { errMsg } from "../../src/shared/errors";
-import { DEFAULT_TONES, type ConfigResponse, type DraftDto, type DraftPatch, type PhotoDto, type Tone } from "../../src/shared/types";
+import {
+  DEFAULT_TONES,
+  type ConfigResponse,
+  type DraftDto,
+  type DraftPatch,
+  type PhotoDto,
+  type SelectionProgress,
+  type Tone,
+} from "../../src/shared/types";
 import { api } from "./api";
 import { Done } from "./screens/Done";
 import { Review } from "./screens/Review";
 import { Select, type Settings } from "./screens/Select";
-import { Header, type Step } from "./ui";
+import { Header, LoadingPanel, type Step } from "./ui";
+
+/** After this long, the loading panel suggests why Photos may be slow. */
+const SLOW_LOAD_MS = 20_000;
 
 const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: DEFAULT_TONES };
 
@@ -23,6 +34,8 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
   /** Captions the user rewrote, sent to Claude as voice examples. */
   const [examples, setExamples] = useState(0);
+  const [loadProgress, setLoadProgress] = useState<SelectionProgress | null>(null);
+  const [slowLoad, setSlowLoad] = useState(false);
 
   // Replaces the photo list and restores the contexts of existing drafts
   const adopt = useCallback((list: PhotoDto[]) => {
@@ -41,6 +54,21 @@ export default function App() {
     // If the server already has a selection in memory (page reload), pick it up
     api.photos().then((r) => adopt(r.photos)).catch(() => undefined);
   }, [adopt]);
+
+  // While the selection loads: poll the server's progress, and flag a long wait
+  useEffect(() => {
+    if (busy !== "load") return;
+    setLoadProgress(null);
+    setSlowLoad(false);
+    const poll = window.setInterval(() => {
+      api.selectionProgress().then(setLoadProgress).catch(() => undefined);
+    }, 500);
+    const slow = window.setTimeout(() => setSlowLoad(true), SLOW_LOAD_MS);
+    return () => {
+      window.clearInterval(poll);
+      window.clearTimeout(slow);
+    };
+  }, [busy]);
 
   async function loadSelection() {
     setBusy("load");
@@ -206,7 +234,9 @@ export default function App() {
         </div>
       ) : null}
 
-      {current === "select" ? (
+      {busy === "load" ? <LoadingPanel progress={loadProgress} slow={slowLoad} /> : null}
+
+      {busy !== "load" && current === "select" ? (
         <Select
           photos={photos}
           selectedId={selectedId}
@@ -215,7 +245,6 @@ export default function App() {
           onSettings={setSettings}
           perPhoto={perPhoto}
           onPerPhoto={(id, text) => setPerPhoto((cur) => ({ ...cur, [id]: text }))}
-          loading={busy === "load"}
           noKey={config ? !config.hasApiKey : false}
           eligible={eligibleIds.length}
           examples={examples}
@@ -225,7 +254,7 @@ export default function App() {
         />
       ) : null}
 
-      {current === "review" ? (
+      {busy !== "load" && current === "review" ? (
         <Review
           photos={photos}
           generating={busy === "generate"}
@@ -244,7 +273,7 @@ export default function App() {
         />
       ) : null}
 
-      {current === "done" ? (
+      {busy !== "load" && current === "done" ? (
         <Done
           photos={photos}
           busy={busy === "undo"}

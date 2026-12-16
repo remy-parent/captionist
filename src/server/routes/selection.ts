@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
-import type { ConfigResponse } from "../../shared/types.js";
+import type { ConfigResponse, SelectionProgress } from "../../shared/types.js";
 import { MODEL } from "../config.js";
-import { currentSession, dtos, loadSelection } from "../session.js";
+import { currentSession, dtos, loadSelection, selectionProgress } from "../session.js";
 
 export const selectionRoutes = new Hono();
 
@@ -12,6 +12,8 @@ selectionRoutes.get("/config", (c) => {
 });
 
 selectionRoutes.get("/photos", (c) => c.json({ photos: dtos() }));
+
+selectionRoutes.get("/selection/progress", (c) => c.json<SelectionProgress>(selectionProgress()));
 
 selectionRoutes.post("/selection", async (c) => {
   await loadSelection();

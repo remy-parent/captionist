@@ -7,6 +7,7 @@ import type {
   GenerateEvent,
   GenerateRequest,
   PhotoDto,
+  SelectionProgress,
 } from "../../src/shared/types";
 
 async function failure(res: Response): Promise<Error> {
@@ -56,6 +57,7 @@ export const api = {
   config: () => get<ConfigResponse>("/api/config"),
   photos: () => get<{ photos: PhotoDto[] }>("/api/photos"),
   loadSelection: () => post<{ photos: PhotoDto[] }>("/api/selection"),
+  selectionProgress: () => get<SelectionProgress>("/api/selection/progress"),
   /** `examples`: number of style examples saved after this edit. */
   saveDraft: (patch: DraftPatch) => post<{ draft: DraftDto; examples: number }>("/api/draft", patch),
   examples: () => get<ExamplesResponse>("/api/examples"),

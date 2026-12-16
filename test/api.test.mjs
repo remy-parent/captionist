@@ -124,6 +124,28 @@ describe("draft → review → commit workflow", () => {
     assert.deepEqual((await getJson("/api/photos")).photos, []);
   });
 
+  it("reports the loading progress of the selection", async () => {
+    assert.equal((await getJson("/api/selection/progress")).phase, "idle");
+    const slow = path.join(tmp, "slow-export");
+    fs.writeFileSync(slow, "");
+    try {
+      const loading = fetch(`${base}/api/selection`, post({}));
+      let seen;
+      for (let i = 0; i < 100 && !seen; i++) {
+        const p = await getJson("/api/selection/progress");
+        if (p.phase === "exporting") seen = p;
+        else await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(seen, "the exporting phase is visible while photos are prepared");
+      assert.equal(seen.total, 3);
+      assert.ok(seen.ready < 3);
+      assert.equal((await loading).status, 200);
+    } finally {
+      fs.rmSync(slow, { force: true });
+    }
+    assert.deepEqual(await getJson("/api/selection/progress"), { phase: "idle", ready: 3, total: 3 });
+  });
+
   it("loads the selection with thumbnails, metadata, and isolates per-photo export errors", async () => {
     photos = (await postJson("/api/selection", {})).photos;
     const [p1, p2, p3] = photos;

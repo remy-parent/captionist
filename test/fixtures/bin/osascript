@@ -2,6 +2,7 @@
 // Stand-in for macOS `osascript`: mimics src/core/photos.jxa.js (list / export / set) so the
 // Node side can be tested on any OS. It does NOT exercise the real Photos scripting layer.
 import fs from "node:fs";
+import path from "node:path";
 
 const [cmd, id, arg] = process.argv.slice(5); // osascript -l JavaScript <script> <cmd> <id> <arg>
 // 1x1 JPEG
@@ -19,6 +20,10 @@ if (cmd === "list") {
     ]) + "\n",
   );
 } else if (cmd === "export") {
+  // Tests create this file to make exports slow enough to observe the loading progress
+  if (fs.existsSync(path.join(path.dirname(process.env.CAPTIONIST_TEST_SETLOG), "slow-export"))) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+  }
   if (!id.startsWith("P3")) fs.writeFileSync(`${arg}/photo.jpeg`, JPEG); // P3 = video: nothing exported
   process.stdout.write("ok\n");
 } else if (cmd === "set") {

@@ -71,6 +71,9 @@ export type StyleExample = {
 
 export type ExamplesResponse = { count: number };
 
+/** Progress of "Load selection": listing the selection, then exporting each photo (export + resize). */
+export type SelectionProgress = { phase: "idle" | "listing" | "exporting"; ready: number; total: number };
+
 export type ConfigResponse = { model: string; hasApiKey: boolean };
 
 export type GenerateRequest = {

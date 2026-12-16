@@ -11,7 +11,6 @@ type Props = {
   onSettings: (settings: Settings) => void;
   perPhoto: Record<string, string>;
   onPerPhoto: (id: string, text: string) => void;
-  loading: boolean;
   noKey: boolean;
   /** Photos for which "Generate" will create a draft (excluding those already approved or written). */
   eligible: number;
@@ -28,8 +27,8 @@ export function Select(p: Props) {
       <main className="empty">
         <h1>No photos loaded</h1>
         <p>Select photos in the Photos app, then load the selection here.</p>
-        <button type="button" className="btn btn-primary btn-lg" disabled={p.loading} onClick={p.onLoad}>
-          {p.loading ? "Loading…" : "Load selection"}
+        <button type="button" className="btn btn-primary btn-lg" onClick={p.onLoad}>
+          Load selection
         </button>
       </main>
     );
