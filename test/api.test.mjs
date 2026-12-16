@@ -233,7 +233,8 @@ describe("draft → review → commit workflow", () => {
     // Social-style caption, not a description
     assert.match(withContext.system, /comme son propriétaire la commenterait en la publiant sur un réseau social/);
     assert.match(withContext.system, /première personne/);
-    assert.match(withContext.system, /Pas de hashtags, au maximum un emoji, pas de guillemets/);
+    assert.match(withContext.system, /Pas de hashtags, pas de guillemets/);
+    assert.match(withContext.system, /^Aucun emoji\.$/m, "no emoji by default");
     assert.match(withContext.system, /N'invente jamais de prénom ni de lieu/);
     assert.match(withContext.system, /^Ton : drôle/m);
     assert.ok(!/Décris|description/.test(withContext.system + withContext.text));
@@ -388,9 +389,9 @@ describe("draft → review → commit workflow", () => {
   });
 
   describe("caption output (structured, single line)", () => {
-    const one = async (p) => {
+    const one = async (p, extra = {}) => {
       const before = mock.calls.length;
-      const events = await generate({ ids: [p.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {} });
+      const events = await generate({ ids: [p.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
       return { events, calls: mock.calls.length - before };
     };
 
@@ -405,7 +406,7 @@ describe("draft → review → commit workflow", () => {
 
     it("strips markdown and wrapping quotes from the caption", async () => {
       mock.queue.push(reply(JSON.stringify({ caption: "« **Hum, du chocolat pour moi** 🍫 »" })));
-      const { events, calls } = await one(photos[0]);
+      const { events, calls } = await one(photos[0], { emoji: true });
       assert.equal(calls, 1);
       assert.equal(events[0].draft.caption, "Hum, du chocolat pour moi 🍫");
     });
@@ -443,6 +444,78 @@ describe("draft → review → commit workflow", () => {
       const { events, calls } = await one(photos[0]);
       assert.equal(calls, 1);
       assert.equal(events[0].message, "the model declined to caption this photo (refusal: cyber)");
+    });
+  });
+
+  describe("emoji (one at the end, or none)", () => {
+    const gen = async (extra = {}, ids = [photos[0].id]) => {
+      const before = mock.calls.length;
+      const events = await generate({ ids, globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
+      return { events, calls: mock.calls.length - before };
+    };
+    const says = (...captions) => mock.queue.push(...captions.map((caption) => reply(JSON.stringify({ caption }))));
+
+    it("ON: asks for exactly one fitting emoji at the end, in both languages", async () => {
+      says("Hum, du chocolat 🍫");
+      await gen({ emoji: true });
+      const fr = mock.calls.at(-1).system;
+      assert.match(fr, /^Termine la légende par exactement un emoji, .* Pas de smiley passe-partout comme 😊 par défaut\.$/m);
+      assert.ok(!/Aucun emoji|au maximum un emoji/.test(fr));
+      says("Mmm, chocolate 🍫");
+      await gen({ emoji: true, lang: "en" });
+      assert.match(mock.calls.at(-1).system, /^End the caption with exactly one emoji, .* No generic smiley such as 😊 by default\.$/m);
+    });
+
+    it("ON: the caption has exactly one emoji, at the end, whatever the model returns", async () => {
+      const cases = [
+        ["Hum, du chocolat pour moi 🍫", "Hum, du chocolat pour moi 🍫"],
+        ["Hum 😋, du chocolat pour moi ! 😊🍫", "Hum, du chocolat pour moi ! 🍫"],
+        ["Du chocolat pour moi 🍫.", "Du chocolat pour moi. 🍫"],
+        ["« Toute la bande » 👨‍👩‍👧", "Toute la bande 👨‍👩‍👧"], // several code points, one emoji
+        ["Vive les vacances 🇵🇹", "Vive les vacances 🇵🇹"],
+        ["Encore 2 parts ❤️", "Encore 2 parts ❤️"], // digits are not emoji
+      ];
+      for (const [raw, expected] of cases) {
+        says(raw);
+        const { events, calls } = await gen({ emoji: true });
+        assert.equal(calls, 1);
+        assert.equal(events[0].draft.caption, expected);
+        assert.equal(events[0].draft.emoji, true);
+      }
+    });
+
+    it("ON: retries once when the emoji is missing, then reports it", async () => {
+      says("Du chocolat pour moi", "Du chocolat, enfin 🍫");
+      const ok = await gen({ emoji: true });
+      assert.equal(ok.calls, 2);
+      assert.equal(ok.events[0].draft.caption, "Du chocolat, enfin 🍫");
+      says("Du chocolat pour moi", "Toujours du chocolat");
+      const ko = await gen({ emoji: true });
+      assert.equal(ko.calls, 2);
+      assert.equal(ko.events[0].message, "the caption had no emoji, even after a retry");
+    });
+
+    it("OFF: asks for no emoji and removes any the model adds", async () => {
+      says("Hum 😋, 2 parts de chocolat 🍫 pour moi ! ❤️");
+      const { events, calls } = await gen({ emoji: false });
+      assert.equal(calls, 1);
+      assert.match(mock.calls.at(-1).system, /^Aucun emoji(, même si .*)?\.$/m); // longer when there are style examples
+      assert.equal(events[0].draft.caption, "Hum, 2 parts de chocolat pour moi !");
+      assert.equal(events[0].draft.emoji, false);
+      await gen({ lang: "en" }); // not sent = off
+      assert.match(mock.calls.at(-1).system, /^No emoji at all(, even if .*)?\.$/m);
+    });
+
+    it("lets one photo override the general choice, and stores it in the drafts", async () => {
+      const [p1, p2] = photos;
+      says("Un 🍫", "Deux 🍫"); // same emoji in both answers: the order of the calls doesn't matter
+      await gen({ emoji: true, perPhotoEmoji: { [p2.id]: false } }, [p1.id, p2.id]);
+      const list = (await getJson("/api/photos")).photos;
+      assert.match(draftOf(list, p1.id).caption, / 🍫$/);
+      assert.match(draftOf(list, p2.id).caption, /^(Un|Deux)$/);
+      const saved = JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"));
+      assert.equal(saved[p1.id].emoji, true);
+      assert.equal(saved[p2.id].emoji, false);
     });
   });
 
@@ -524,6 +597,7 @@ describe("draft → review → commit workflow", () => {
       assert.deepEqual(kept, ["Version tendre à moi", "Version drôle 5", "Version drôle 4", "Version drôle 3", "Version drôle 2"]);
       assert.equal([...system.matchAll(/^Pas ceci : Test caption \d+\.$/gm)].length, 5);
       assert.ok(!system.includes("My English version"), "other-language examples are left out");
+      assert.match(system, /^Aucun emoji, même si les légendes réécrites ci-dessus font autrement\.$/m);
       assert.ok(system.indexOf("Mais ceci") < system.indexOf("Réponds uniquement avec la légende."));
 
       await gen(p2, "en", ["funny"]);

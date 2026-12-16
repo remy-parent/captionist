@@ -36,6 +36,8 @@ export type DraftDto = {
   photoContext?: string;
   /** Tones the caption was written with (missing in drafts saved before tones existed = funny). */
   tones?: Tone[];
+  /** Whether the caption was asked to end with one emoji (missing in older drafts = off). */
+  emoji?: boolean;
   /** Claude's caption as generated, before any edit by the user (used to learn from rewrites). */
   generatedCaption?: string;
   /** Language the caption was generated in. */
@@ -129,9 +131,13 @@ export type GenerateRequest = {
   lang: Lang;
   /** General tones, used for every photo without its own entry in perPhotoTones. At least one. */
   tones: Tone[];
+  /** General emoji choice: on = exactly one emoji at the end, off (default) = none. */
+  emoji?: boolean;
   perPhoto: Record<string, string>;
   /** Tones chosen for one photo on the review screen (key = photo id). */
   perPhotoTones?: Record<string, Tone[]>;
+  /** Emoji choice for one photo, made on the review screen (key = photo id). Wins over the general one. */
+  perPhotoEmoji?: Record<string, boolean>;
   /** Names of the people in each photo, as edited by the user (key = photo id). Default: names from Photos. */
   perPhotoPeople?: Record<string, string[]>;
   /** Place of a photo typed by the user (key = photo id; "" = no place). Wins over the place found from GPS. */

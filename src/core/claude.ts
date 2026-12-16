@@ -68,6 +68,22 @@ function examplesSection(lang: Lang, examples: VoiceExample[]): string {
   return [intro, ...pairs].join("\n");
 }
 
+/** Emoji on: exactly one, at the end. Off: none. Placed after the examples, whose own emoji must not win. */
+function emojiRule(lang: Lang, on: boolean, withExamples: boolean): string {
+  if (lang === "en") {
+    const anyway = withExamples ? ", even if the rewritten captions above do otherwise" : "";
+    return on
+      ? `End the caption with exactly one emoji, after the last word and punctuation, and put none anywhere else${anyway}. ` +
+          "Choose it for this photo: a specific detail, or the mood of the caption. No generic smiley such as 😊 by default."
+      : `No emoji at all${anyway}.`;
+  }
+  const anyway = withExamples ? ", même si les légendes réécrites ci-dessus font autrement" : "";
+  return on
+    ? `Termine la légende par exactement un emoji, après le dernier mot et la ponctuation, et n'en mets aucun ailleurs${anyway}. ` +
+        "Choisis-le pour cette photo : un détail précis, ou l'humeur de la légende. Pas de smiley passe-partout comme 😊 par défaut."
+    : `Aucun emoji${anyway}.`;
+}
+
 /** Rule added when the message gives a place. */
 function placeRule(lang: Lang): string {
   return lang === "en"
@@ -93,6 +109,7 @@ export function systemPrompt(
   examples: VoiceExample[] = [],
   withPeople = false,
   withPlace = false,
+  emoji = false,
 ): string {
   const voice = examplesSection(lang, examples);
   const people = [withPeople ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
@@ -111,11 +128,12 @@ export function systemPrompt(
       toneLine(lang, used),
       `Length: ${obvious ? "a single short line, about 15 words at most" : short ? "one short, punchy line, about 15 words at most" : "2 to 3 sentences"}.`,
       "If context is given (who, where, why), start from it.",
-      "No hashtags, at most one emoji, no quotation marks.",
+      "No hashtags, no quotation marks.",
       "Never invent a name or a place: only use those given in the context, or text clearly legible in the photo. " +
         "Never use GPS coordinates to name a place. Humour stays kind: never make fun of the people in the photo.",
       people,
       voice,
+      emojiRule(lang, emoji, examples.length > 0),
       "Reply with the caption only.",
     ]
       .filter(Boolean)
@@ -133,11 +151,12 @@ export function systemPrompt(
     toneLine(lang, used),
     `Longueur : ${obvious ? "une seule ligne courte, une quinzaine de mots maximum" : short ? "une seule phrase courte et percutante, une quinzaine de mots maximum" : "2 à 3 phrases"}.`,
     "Si un contexte est fourni (qui, où, pourquoi), pars de lui en priorité.",
-    "Pas de hashtags, au maximum un emoji, pas de guillemets.",
+    "Pas de hashtags, pas de guillemets.",
     "N'invente jamais de prénom ni de lieu : n'utilise que ceux du contexte, ou un texte clairement lisible sur la photo. " +
       "Les coordonnées GPS ne servent jamais à nommer un lieu. L'humour reste bienveillant : ne te moque jamais des personnes présentes sur la photo.",
     people,
     voice,
+    emojiRule(lang, emoji, examples.length > 0),
     "Réponds uniquement avec la légende.",
   ]
     .filter(Boolean)
@@ -153,6 +172,8 @@ export type DescribeInput = {
   style: Style;
   /** At least one; defaults to funny. */
   tones?: Tone[];
+  /** true: the caption ends with exactly one emoji. Otherwise: no emoji. */
+  emoji?: boolean;
   /** The user's earlier rewrites, best matches first. */
   examples?: VoiceExample[];
   /** People in the photo (from Photos, edited by the owner), with their relation to the owner. */
@@ -253,41 +274,71 @@ const CAPTION_FORMAT = {
 /** Above this, a caption is not "one punchy line" / "2 to 3 sentences": something leaked. */
 const MAX_WORDS: Record<Style, number> = { short: 30, rich: 120 };
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** One whole emoji (family, flag, skin tone…) when tested on a grapheme. Plain ©, ®, ™, ‼ and ⁉ are text. */
+const EMOJI = /\p{Emoji_Presentation}|\uFE0F|\u20E3|(?![©®™‼⁉])\p{Extended_Pictographic}/u;
+
+/** The text without its emoji, and the emoji in order. */
+function splitEmoji(text: string): { text: string; emoji: string[] } {
+  const emoji: string[] = [];
+  let rest = "";
+  for (const { segment } of graphemes.segment(text)) {
+    if (EMOJI.test(segment)) emoji.push(segment);
+    else rest += segment;
+  }
+  // "pour moi 🍫." leaves "pour moi ." (French keeps its space before ! ? : ;)
+  return { text: emoji.length > 0 ? rest.replace(/\s+([.,…])/g, "$1") : rest, emoji };
+}
+
 /**
  * Safety net on the caption text: strips markdown and wrapping quotes, and rejects (null) anything
  * that isn't a single line of a plausible length, such as a draft followed by a correction.
+ * Emoji: off removes them all; on keeps only the last one, at the end (none if the model gave none).
  */
-export function cleanCaption(raw: string, style: Style): string | null {
-  const text = raw.trim();
-  if (!text || /[\r\n]/.test(text)) return null;
-  const cleaned = text
+export function cleanCaption(raw: string, style: Style, emoji = false): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+  const split = splitEmoji(trimmed);
+  const cleaned = split.text
+    .trim()
     .replace(/\*\*|__|[*`]/g, "") // bold, italics, code
     .replace(/^(#+|>|[-•])\s+/, "") // heading, quote or list marker
     .replace(/^["“«]\s*(.*?)\s*["”»]$/, "$1") // wrapping quotation marks
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned || cleaned.split(" ").length > MAX_WORDS[style]) return null;
-  return cleaned;
+  const last = emoji ? split.emoji.at(-1) : undefined;
+  return last ? `${cleaned} ${last}` : cleaned;
 }
 
 /** The caption from a structured response, or null if it is missing, malformed or fails cleanCaption. */
-function captionOf(text: string, style: Style): string | null {
+function captionOf(text: string, style: Style, emoji: boolean): string | null {
   try {
     const parsed: unknown = JSON.parse(text);
     const caption = (parsed as { caption?: unknown } | null)?.caption;
-    return typeof caption === "string" ? cleanCaption(caption, style) : null;
+    return typeof caption === "string" ? cleanCaption(caption, style, emoji) : null;
   } catch {
     return null;
   }
 }
 
 export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<string> {
-  // One retry when the caption isn't a single clean line (the model's output varies between calls)
+  const emoji = input.emoji ?? false;
+  let problem = "";
+  // One retry when the caption isn't a single clean line, or lacks its emoji (the model's output varies between calls)
   for (let attempt = 1; attempt <= 2; attempt++) {
     const response = await client.messages.create({
       model,
       max_tokens: MAX_TOKENS,
-      system: systemPrompt(input.lang, input.style, input.tones, input.examples, Boolean(input.people?.length), Boolean(input.place?.name)),
+      system: systemPrompt(
+        input.lang,
+        input.style,
+        input.tones,
+        input.examples,
+        Boolean(input.people?.length),
+        Boolean(input.place?.name),
+        emoji,
+      ),
       output_config: { format: CAPTION_FORMAT },
       messages: [
         {
@@ -311,8 +362,9 @@ export async function describeImage(client: Anthropic, model: string, input: Des
     if (!text || response.stop_reason === "max_tokens") {
       throw new Error(`no caption in the response (stop_reason: ${response.stop_reason})`);
     }
-    const caption = captionOf(text, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)));
-    if (caption) return caption;
+    const caption = captionOf(text, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)), emoji);
+    if (caption && (!emoji || splitEmoji(caption).emoji.length === 1)) return caption;
+    problem = caption ? "the caption had no emoji" : "the caption was not a single short line";
   }
-  throw new Error("the caption was not a single short line, even after a retry");
+  throw new Error(`${problem}, even after a retry`);
 }

@@ -31,6 +31,11 @@ generateRoutes.post("/generate", async (c) => {
     const own = normalizeTones(req.perPhotoTones?.[id]);
     return own.length > 0 ? own : generalTones;
   };
+  // Same for the emoji; anything but a boolean is ignored
+  const emojiFor = (id: string) => {
+    const own = req.perPhotoEmoji?.[id];
+    return typeof own === "boolean" ? own : req.emoji === true;
+  };
   // The owner and their relations, matched by name (case-insensitive)
   const profile = getProfile();
   const withRelations = (names: string[]): PersonInPhoto[] =>
@@ -50,6 +55,7 @@ generateRoutes.post("/generate", async (c) => {
         const feedback = req.feedback?.[p.id];
         const photoContext = req.perPhoto?.[p.id];
         const tones = tonesFor(p.id);
+        const emoji = emojiFor(p.id);
         // Names edited by the user if sent, otherwise those Photos has
         const people = req.perPhotoPeople && p.id in req.perPhotoPeople ? normalizeNames(req.perPhotoPeople[p.id]) : p.people;
         // The place: typed by the user (now or before) wins; else from GPS, only if metadata is on
@@ -68,6 +74,7 @@ generateRoutes.post("/generate", async (c) => {
           lang: req.lang,
           style: req.style,
           tones,
+          emoji,
           examples: examplesFor(req.lang, tones),
           people: withRelations(people),
           place,
@@ -78,7 +85,7 @@ generateRoutes.post("/generate", async (c) => {
           previous: feedback && existing ? existing.caption : undefined,
           feedback,
         });
-        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones, people,
+        const draft = await patchDraft(p.id, { caption, generatedCaption: caption, lang: req.lang, status: "draft", photoContext, tones, emoji, people,
           place: place?.name ?? "",
           placeSource: ownerPlace !== undefined ? "owner" : "gps",
         });

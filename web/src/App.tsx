@@ -20,7 +20,7 @@ import { Header, LoadingPanel, type Step } from "./ui";
 /** After this long, the loading panel suggests why Photos may be slow. */
 const SLOW_LOAD_MS = 20_000;
 
-const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: DEFAULT_TONES };
+const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: DEFAULT_TONES, emoji: false };
 
 type Busy = "load" | "generate" | "commit" | "undo" | null;
 
@@ -119,19 +119,30 @@ export default function App() {
   }
 
   /**
-   * `perPhotoTones` sets the tones of some photos; the others use the general tones.
-   * From the review screen, `keepTones` keeps each photo's current tones (those of its draft).
+   * `perPhotoTones` and `perPhotoEmoji` set the tones and emoji of some photos; the others use the general ones.
+   * From the review screen, `keepChoices` keeps each photo's current tones and emoji (those of its draft).
    */
   async function generate(
     ids: string[],
-    opts: { feedback?: Record<string, string>; perPhotoTones?: Record<string, Tone[]>; keepTones?: boolean } = {},
+    opts: {
+      feedback?: Record<string, string>;
+      perPhotoTones?: Record<string, Tone[]>;
+      perPhotoEmoji?: Record<string, boolean>;
+      keepChoices?: boolean;
+    } = {},
   ) {
     if (ids.length === 0) return;
     const perPhotoTones: Record<string, Tone[]> = {};
-    if (opts.keepTones) {
-      for (const p of photos) if (ids.includes(p.id) && p.draft?.tones?.length) perPhotoTones[p.id] = p.draft.tones;
+    const perPhotoEmoji: Record<string, boolean> = {};
+    if (opts.keepChoices) {
+      for (const p of photos) {
+        if (!ids.includes(p.id) || !p.draft) continue;
+        if (p.draft.tones?.length) perPhotoTones[p.id] = p.draft.tones;
+        perPhotoEmoji[p.id] = p.draft.emoji ?? false;
+      }
     }
     Object.assign(perPhotoTones, opts.perPhotoTones);
+    Object.assign(perPhotoEmoji, opts.perPhotoEmoji);
     setBusy("generate");
     setBanner(null);
     setErrors((current) => {
@@ -145,7 +156,7 @@ export default function App() {
       const places: Record<string, string> = {};
       for (const id of ids) if (perPhotoPlace[id] !== undefined) places[id] = perPhotoPlace[id];
       await api.generate(
-        { ids, ...settings, perPhoto, perPhotoTones, perPhotoPeople: people, perPhotoPlace: places, feedback: opts.feedback },
+        { ids, ...settings, perPhoto, perPhotoTones, perPhotoEmoji, perPhotoPeople: people, perPhotoPlace: places, feedback: opts.feedback },
         (event) => {
           if (event.type === "draft") {
             setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
@@ -308,15 +319,17 @@ export default function App() {
           onToggleSkip={toggleSkip}
           onCaption={editCaption}
           generalTones={settings.tones}
+          generalEmoji={settings.emoji}
           knownPeople={peopleInfo.known}
           peopleOf={peopleOf}
           onPeople={(id, names) => setPerPhotoPeople((cur) => ({ ...cur, [id]: names }))}
           placeOf={(p) => perPhotoPlace[p.id] ?? p.draft?.place ?? ""}
           onPlace={(id, place) => setPerPhotoPlace((cur) => ({ ...cur, [id]: place }))}
           onRegenerate={(id, feedback) =>
-            void generate([id], { feedback: feedback.trim() ? { [id]: feedback.trim() } : undefined, keepTones: true })
+            void generate([id], { feedback: feedback.trim() ? { [id]: feedback.trim() } : undefined, keepChoices: true })
           }
-          onTones={(id, tones) => void generate([id], { perPhotoTones: { [id]: tones } })}
+          onTones={(id, tones) => void generate([id], { perPhotoTones: { [id]: tones }, keepChoices: true })}
+          onEmoji={(id, emoji) => void generate([id], { perPhotoEmoji: { [id]: emoji }, keepChoices: true })}
           onApproveAll={approveAll}
           onCommit={() => void commit()}
         />

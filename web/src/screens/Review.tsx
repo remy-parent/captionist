@@ -16,6 +16,10 @@ type Props = {
   generalTones: Tone[];
   /** New tones for one photo: regenerates its caption. */
   onTones: (id: string, tones: Tone[]) => void;
+  /** Emoji choice shown when a photo has no draft of its own yet. */
+  generalEmoji: boolean;
+  /** New emoji choice for one photo: regenerates its caption. */
+  onEmoji: (id: string, emoji: boolean) => void;
   knownPeople: string[];
   peopleOf: (photo: PhotoDto) => string[];
   /** Edits the names of one photo; used at its next (re)generation. */
@@ -67,6 +71,8 @@ export function Review(p: Props) {
           onRegenerate={p.onRegenerate}
           generalTones={p.generalTones}
           onTones={p.onTones}
+          generalEmoji={p.generalEmoji}
+          onEmoji={p.onEmoji}
           knownPeople={p.knownPeople}
           people={p.peopleOf(photo)}
           onPeople={p.onPeople}
@@ -88,6 +94,8 @@ type RowProps = {
   onRegenerate: (id: string, feedback: string) => void;
   generalTones: Tone[];
   onTones: (id: string, tones: Tone[]) => void;
+  generalEmoji: boolean;
+  onEmoji: (id: string, emoji: boolean) => void;
   knownPeople: string[];
   people: string[];
   onPeople: (id: string, names: string[]) => void;
@@ -105,6 +113,8 @@ function Row({
   onRegenerate,
   generalTones,
   onTones,
+  generalEmoji,
+  onEmoji,
   knownPeople,
   people,
   onPeople,
@@ -114,6 +124,7 @@ function Row({
   const draft = photo.draft;
   // The tones the current caption was written with (drafts saved before tones existed: funny)
   const tones: Tone[] = draft ? (draft.tones?.length ? draft.tones : ["funny"]) : generalTones;
+  const emoji = draft ? (draft.emoji ?? false) : generalEmoji;
   // Names edited since this caption was written: they only apply after regenerating
   const peopleChanged = Boolean(draft) && people.join("\n") !== (draft?.people ?? photo.people).join("\n");
   const placeChanged = Boolean(draft) && place !== (draft?.place ?? "");
@@ -211,6 +222,14 @@ function Row({
             disabled={generating}
             onChange={(next) => onTones(photo.id, next)}
           />
+        ) : null}
+        {!photo.error ? (
+          <div className="tones-compact">
+            <label className="check">
+              <input type="checkbox" checked={emoji} disabled={generating} onChange={(e) => onEmoji(photo.id, e.target.checked)} />
+              Emoji
+            </label>
+          </div>
         ) : null}
 
         {!photo.error ? (

@@ -11,7 +11,7 @@ Write captions for the photos you select in **Photos.app** (macOS) with Claude, 
 3. Edit, approve, regenerate (with feedback) or skip each draft.
 4. Write only the approved captions into Photos. Every write can be undone.
 
-Captions don't describe the picture: they react to the moment, in the first person ("Hum, du chocolat pour moi" rather than "Chocolate on a table"), with no hashtags, at most one emoji, and no invented names or places.
+Captions don't describe the picture: they react to the moment, in the first person ("Hum, du chocolat pour moi" rather than "Chocolate on a table"), with no hashtags, no emoji unless you ask for one, and no invented names or places.
 
 Captions are stored in Photos' own **Description** field, so with iCloud Photos they sync to your other devices.
 
@@ -22,6 +22,7 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Who's who (optional).** Turn on "Read names from Photos People" and Captionist reads the names Photos already has for the faces in each photo. Photos' scripting interface doesn't expose People, so this reads the library database (`Photos.sqlite`) the way [osxphotos](https://github.com/RhetTbull/osxphotos) does: read-only and "immutable" (no lock, no journal, nothing written), names only. It needs **Full Disk Access** for the app that runs Captionist (System Settings › Privacy & Security › Full Disk Access); that access is broad, so you may grant it only while you use the feature. Without it, or if a macOS update changes the database schema, names are simply not read and the app says why. Tell it once which name is you and who the others are ("Julie" = "ma sœur"): Claude then writes "moi" or "ma sœur" instead of the name when it fits. The profile is stored in `~/.captionist/profile.json`. Names are shown on each photo, where you can remove a wrong one or add one by hand; they are sent to Claude with the rule to use only these names. Names are part of the prompt sent to the Claude API.
 - **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
 - **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic, Obvious. Obvious states the obvious with total seriousness ("A cake. On a table. For me.") and is always one short line; blended with other tones, it keeps its literal structure and takes a hint of them. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
+- **Emoji.** Off by default: no emoji at all. On: every caption ends with exactly one emoji, chosen for the photo or the caption's mood. Like the tones, the choice made before generating applies to every photo; changing it on one photo regenerates its caption. It is saved with the draft.
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
 - **Learns from your rewrites.** When you rewrite a caption on the review screen (more than spaces, punctuation or case), Claude's version and yours are saved as a style example. The 10 most recent are kept in `~/.captionist/style-examples.json`; up to 5 in the same language, those sharing the photo's tones first, are sent with each generation as "not this / but this", so Claude imitates your voice without copying the content. "Forget my examples" on the first screen deletes them. They are sent to the Claude API with your other prompts, so they may include names you typed.
 - **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
@@ -63,6 +64,7 @@ npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to
 | `--lang fr\|en` | `fr` | Caption language |
 | `--style short\|rich` | `short` | Caption length |
 | `--tones a,b` | `funny` | Comma-separated tones, blended into one caption: `funny`, `tender`, `nostalgic`, `deadpan`, `poetic`, `obvious` |
+| `--emoji` | off | End each caption with exactly one emoji (off: none) |
 | `--context "…"` | – | Context applied to the whole batch |
 | `--with-meta` | off | Send date and GPS position as hints |
 | `--model` | `claude-haiku-5-5` | Claude model |

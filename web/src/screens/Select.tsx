@@ -2,7 +2,7 @@ import type { Lang, PeopleInfo, PhotoDto, Profile, Style, Tone } from "../../../
 import { Chip, formatMeta, PeopleEditor, Segmented, StatusChip, Thumb, ToneChecks } from "../ui";
 import { WhoIsWho } from "./WhoIsWho";
 
-export type Settings = { globalContext: string; includeMeta: boolean; style: Style; lang: Lang; tones: Tone[] };
+export type Settings = { globalContext: string; includeMeta: boolean; style: Style; lang: Lang; tones: Tone[]; emoji: boolean };
 
 type Props = {
   photos: PhotoDto[];
@@ -129,6 +129,20 @@ export function Select(p: Props) {
           {settings.tones.includes("obvious") && settings.style === "rich" ? (
             <span className="muted small">Obvious is always one line, even with the Rich style.</span>
           ) : null}
+        </div>
+
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.emoji}
+              onChange={(e) => p.onSettings({ ...settings, emoji: e.target.checked })}
+            />
+            Emoji
+          </label>
+          <span className="muted small">
+            On: every caption ends with one emoji. Off: none. You can change it per photo when reviewing.
+          </span>
         </div>
 
         <div className="field">
