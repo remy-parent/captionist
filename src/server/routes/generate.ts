@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { describeImage, type PersonInPhoto } from "../../core/claude.js";
 import { mapPool } from "../../core/pool.js";
-import { captionOnly, composeText } from "../../shared/lines.js";
+import { captionOnly, composeText, withCity } from "../../shared/lines.js";
 import { normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
@@ -63,8 +63,10 @@ generateRoutes.post("/generate", async (c) => {
         // The place: typed by the user in the 📍 line wins; else Photos' or GPS, only if metadata is on
         const ownerPlace = existing?.placeSource === "owner" ? existing.place : undefined;
         const found = !ownerPlace && req.includeMeta ? await findPlace(p, req.lang) : null;
+        // The photo's city completes it, only if metadata is on
+        const ownerCity = ownerPlace && req.includeMeta ? existing?.city : undefined;
         const place = ownerPlace
-          ? { name: ownerPlace, source: "owner" as const }
+          ? { name: withCity(ownerPlace, ownerCity), source: "owner" as const }
           : found
             ? { name: found.name, road: found.road, source: found.source }
             : null;
@@ -89,6 +91,8 @@ generateRoutes.post("/generate", async (c) => {
           lang: req.lang,
           ownerLine: ownerPlace ? existing?.lines?.find((l) => l.kind === "place") : undefined,
           ownerPlace,
+          city: ownerCity,
+          location: req.includeMeta ? p.location : null,
           found,
         });
         const draft = await patchDraft(p.id, {
@@ -101,7 +105,8 @@ generateRoutes.post("/generate", async (c) => {
           tones,
           emoji,
           people,
-          place: place?.name ?? "",
+          place: ownerPlace ?? found?.name ?? "",
+          city: ownerPlace ? existing?.city : found?.city || details.landmarkCity || undefined,
           placeSource: ownerPlace ? "owner" : "gps",
         });
         await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });

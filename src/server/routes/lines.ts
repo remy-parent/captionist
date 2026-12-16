@@ -2,13 +2,14 @@ import Anthropic from "@anthropic-ai/sdk";
 import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
 import { proposeLine } from "../../core/claude.js";
-import { replaceLine } from "../../shared/lines.js";
-import type { InfoLine, RefreshLineRequest } from "../../shared/types.js";
+import { lineName, linkFor, mapsUrl, replaceLine, toggleLine, withCity, type TextAndLines } from "../../shared/lines.js";
+import { cleanPlace, type DraftDto, type EditLineRequest, type InfoLine, type LineResponse, type RefreshLineRequest } from "../../shared/types.js";
 import { MODEL } from "../config.js";
-import { buildLines, lineValue, sameWords } from "../lines.js";
+import { buildLines, checkPlaceArticle, sameWords } from "../lines.js";
 import { findPlace } from "../places.js";
-import { currentSession } from "../session.js";
+import { currentSession, type SessionPhoto } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
+import { findArticle } from "../wikipedia.js";
 
 export const lineRoutes = new Hono();
 
@@ -18,6 +19,129 @@ let anthropic: Anthropic | null = null;
 /** "Cascade du château" and "Cascade du château, Nice" are the same place. */
 const samePlace = (a: string, b: string) => sameWords(a, b) || sameWords(a.split(",")[0] ?? "", b.split(",")[0] ?? "");
 
+const CHANGED = "This line changed in the meantime.";
+const unchanged = (before: InfoLine, id: string, index: number): DraftDto | null => {
+  const current = getDraft(id);
+  return current && JSON.stringify(current.lines?.[index]) === JSON.stringify(before) ? current : null;
+};
+
+/** Saves a draft whose lines changed. Already in Photos: to be written again if its text changed. */
+const saveLines = (current: DraftDto, id: string, { text, lines }: TextAndLines, patch: Partial<DraftDto> = {}): Promise<DraftDto> =>
+  patchDraft(id, {
+    caption: text,
+    lines,
+    ...patch,
+    ...(current.status === "written" && text !== current.caption ? { status: "approved" as const } : {}),
+  });
+
+/** Where the photo was taken, for a draft that doesn't say: from the photo, else from the link of the place line. */
+async function cityFor(draft: DraftDto, photo: SessionPhoto, includeMeta: boolean): Promise<string | undefined> {
+  if (draft.city) return draft.city;
+  const found = includeMeta ? await findPlace(photo, draft.lang ?? "fr") : null;
+  // Places cached before `city`: it ends their name
+  if (found) return found.city ?? found.spot.split(",").at(-1)?.trim();
+  const url = draft.lines?.find((l) => l.kind === "place")?.url;
+  const query = url?.startsWith(mapsUrl("")) ? new URL(url).searchParams.get("query") : null;
+  return query?.includes(",") ? query.split(",").at(-1)?.trim() : undefined;
+}
+
+/** The 📍 line from the user's own name, and the 📜 line of that place. Claude isn't asked. */
+async function setPlace(photo: SessionPhoto, index: number, line: InfoLine, name: string, includeMeta: boolean): Promise<LineResponse | null> {
+  const before = getDraft(photo.id);
+  if (!before) return null;
+  const lang = before.lang ?? "fr";
+  const city = await cityFor(before, photo, includeMeta);
+  let article: string | null = null;
+  let message: string | undefined;
+  let checked = true;
+  try {
+    article = await checkPlaceArticle(name, { lang, city, location: includeMeta ? photo.location : null });
+  } catch {
+    checked = false;
+    message = "Wikipedia couldn't be reached: the 📜 line was not checked.";
+  }
+  const current = unchanged(line, photo.id, index);
+  if (!current) return null;
+  const { paused: _, ...rest } = line;
+  let next = replaceLine(current.caption, current.lines ?? [], index, { ...rest, text: name, url: mapsUrl(withCity(name, city)) });
+  if (checked) {
+    const at = next.lines.findIndex((l) => l.kind === "wiki");
+    const old = next.lines[at];
+    if (article && old) {
+      const { paused, ...wiki } = old;
+      next = replaceLine(next.text, next.lines, at, { ...wiki, text: "", url: article });
+      if (paused) next = toggleLine(next.text, next.lines, at, true);
+    } else if (article) {
+      const to = next.lines.filter((l) => l.kind === "place" || l.kind === "fact").length;
+      const wiki: InfoLine = { kind: "wiki", emoji: "📜", text: "", url: article, on: false };
+      next = toggleLine(next.text, [...next.lines.slice(0, to), wiki, ...next.lines.slice(to)], to, true);
+    } else {
+      message = "No Wikipedia page found for this place.";
+      if (old?.on) {
+        // Not deleted: it may be about something else in the photo
+        const off = toggleLine(next.text, next.lines, at, false);
+        next = { text: off.text, lines: off.lines.map((l, i) => (i === at ? { ...l, paused: true } : l)) };
+        message += " The 📜 line was unchecked.";
+      }
+    }
+  }
+  return { draft: await saveLines(current, photo.id, next, { place: cleanPlace(name), placeSource: "owner", city }), message };
+}
+
+// The user's own name for one line. Its link is rebuilt; Claude isn't asked.
+lineRoutes.post("/line/edit", async (c) => {
+  const req = await c.req.json<EditLineRequest>();
+  const photo = currentSession()?.photos.find((p) => p.id === req.id);
+  const draft = getDraft(req.id);
+  const line = draft?.lines?.[req.index];
+  if (!photo || !draft || !line) return c.json({ error: "Unknown line." }, 404);
+  const text = typeof req.text === "string" ? req.text.replace(/\s+/g, " ").trim().slice(0, line.kind === "place" ? 200 : 300) : "";
+  const lang = draft.lang ?? "fr";
+
+  if (!text) {
+    if (line.kind !== "place") return c.json({ error: "A line can't be empty: uncheck it instead." }, 400);
+    // Back to the place proposed for the photo, unchecked as usual
+    const found = req.includeMeta ? await findPlace(photo, lang) : null;
+    const current = unchanged(line, req.id, req.index);
+    if (!current) return c.json({ error: CHANGED }, 409);
+    const off = toggleLine(current.caption, current.lines ?? [], req.index, false);
+    const back = found?.spot ? [{ ...line, text: found.spot, url: mapsUrl(found.spot), on: false }] : [];
+    const next = { text: off.text, lines: [...off.lines.slice(0, req.index), ...back, ...off.lines.slice(req.index + 1)] };
+    return c.json<LineResponse>({ draft: await saveLines(current, req.id, next, { place: "", placeSource: "gps" }) });
+  }
+
+  // Typed by the user: they want it in the caption
+  const checkIt = (id: string, d: DraftDto) => {
+    const { text: caption, lines: checked } = toggleLine(d.caption, d.lines ?? [], req.index, true);
+    return saveLines(d, id, { text: caption, lines: checked });
+  };
+  if (line.kind === "place") {
+    const result = await setPlace(photo, req.index, line, text, req.includeMeta);
+    if (!result) return c.json({ error: CHANGED }, 409);
+    return c.json<LineResponse>({ ...result, draft: await checkIt(req.id, result.draft) });
+  }
+  const edited: InfoLine = { ...line, text, url: linkFor(line, text, lang) };
+  if (line.kind === "wiki") {
+    // A title, or the address of a page; only a page that exists
+    const title = /^https?:\/\/\S+\/wiki\/\S+$/.test(text) ? lineName({ ...line, text: "", url: text }) : text;
+    const titleLang = text.startsWith("https://en.") ? "en" : lang;
+    let url: string | null;
+    try {
+      url = await findArticle(title, titleLang, lang, { name: "", city: "" });
+    } catch {
+      return c.json<LineResponse>({ draft, message: "Wikipedia couldn't be reached. Try again." });
+    }
+    if (!url) return c.json<LineResponse>({ draft, message: `No Wikipedia page called “${title}”.` });
+    Object.assign(edited, { text: "", url, paused: undefined });
+  }
+  const current = unchanged(line, req.id, req.index);
+  if (!current) return c.json({ error: CHANGED }, 409);
+  const old = lineName(line);
+  if (old && !sameWords(old, lineName(edited))) edited.tried = [...(line.tried ?? []), old].slice(-MAX_TRIED);
+  const saved = await saveLines(current, req.id, replaceLine(current.caption, current.lines ?? [], req.index, edited));
+  return c.json<LineResponse>({ draft: await checkIt(req.id, saved) });
+});
+
 // Another proposal for one line. The caption, the other lines and the checkbox don't change.
 lineRoutes.post("/line", async (c) => {
   const req = await c.req.json<RefreshLineRequest>();
@@ -25,11 +149,17 @@ lineRoutes.post("/line", async (c) => {
   const draft = getDraft(req.id);
   const line = draft?.lines?.[req.index];
   if (!photo?.fullPath || !draft || !line) return c.json({ error: "Unknown line." }, 404);
+
+  // A place typed by the user stays: its link and its Wikipedia page are checked again
+  if (line.kind === "place" && draft.placeSource === "owner") {
+    const result = await setPlace(photo, req.index, line, line.text, req.includeMeta);
+    return result ? c.json<LineResponse>(result) : c.json({ error: CHANGED }, 409);
+  }
   if (!process.env.ANTHROPIC_API_KEY) return c.json({ error: "ANTHROPIC_API_KEY is missing: set it before starting the server." }, 400);
 
   const lang = draft.lang ?? "fr";
   const found = req.includeMeta ? await findPlace(photo, lang) : null;
-  const tried = [...(line.tried ?? []), lineValue(line)].filter(Boolean);
+  const tried = [...(line.tried ?? []), lineName(line)].filter(Boolean);
   const avoid = [...tried];
   const same = line.kind === "place" ? samePlace : sameWords;
   const others = (draft.lines ?? []).filter((l) => l !== line);
@@ -46,39 +176,27 @@ lineRoutes.post("/line", async (c) => {
       photoContext: draft.photoContext,
       place:
         draft.placeSource === "owner" && draft.place
-          ? { name: draft.place, source: "owner" }
+          ? { name: withCity(draft.place, req.includeMeta ? draft.city : undefined), source: "owner" }
           : found
             ? { name: found.name, road: found.road, source: found.source }
             : null,
       location: req.includeMeta ? photo.location : null,
       avoid,
-      others: others.map((l) => `${l.emoji} ${lineValue(l)}`),
+      others: others.map((l) => `${l.emoji} ${lineName(l)}`),
     });
     const value = { place: details.landmarkName, fact: details.funFact, wiki: details.wikiTitle, recipe: details.foodName, extra: details.extras[0]?.text ?? "" }[line.kind];
     if (!value) break; // nothing else to propose
     // `found` only for its street: without a landmark there is nothing new to show
     const built = (await buildLines(details, { lang, found: found && { ...found, spot: "" } })).find((l) => l.kind === line.kind);
     const taken = built?.kind === "extra" && others.some((l) => l.emoji === built.emoji);
-    if (built && !taken && !avoid.some((v) => same(v, lineValue(built)))) next = built;
+    if (built && !taken && !avoid.some((v) => same(v, lineName(built)))) next = built;
     else avoid.push(value);
   }
-  if (!next) return c.json({ draft, found: false });
+  if (!next) return c.json<LineResponse>({ draft, message: "Nothing else to propose." });
 
   // Saved edits made in the meantime are kept; if this very line changed, the user's version wins
-  const current = getDraft(req.id);
-  if (!current || JSON.stringify(current.lines?.[req.index]) !== JSON.stringify(line)) {
-    return c.json({ error: "This line changed in the meantime." }, 409);
-  }
-  const { text, lines } = replaceLine(current.caption, current.lines ?? [], req.index, { ...next, on: line.on, tried: tried.slice(-MAX_TRIED) });
-  return c.json({
-    found: true,
-    draft: await patchDraft(req.id, {
-      caption: text,
-      lines,
-      // No longer the place the owner typed
-      ...(line.kind === "place" ? { place: "", placeSource: "gps" as const } : {}),
-      // Already in Photos: to be written again if its text changed
-      ...(current.status === "written" && text !== current.caption ? { status: "approved" as const } : {}),
-    }),
-  });
+  const current = unchanged(line, req.id, req.index);
+  if (!current) return c.json({ error: CHANGED }, 409);
+  const replaced = replaceLine(current.caption, current.lines ?? [], req.index, { ...next, on: line.on, tried: tried.slice(-MAX_TRIED) });
+  return c.json<LineResponse>({ draft: await saveLines(current, req.id, replaced) });
 });

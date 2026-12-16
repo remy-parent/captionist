@@ -51,7 +51,7 @@ export function formatPlace(result: { name?: string; category?: string; address?
   const name = joinParts([result.name, district, city, a.country]);
   if (!name) return null;
   const nearest = result.category === "highway" ? undefined : result.name;
-  return { name, spot: joinParts([nearest || district, city]) || (a.country ?? ""), ...(a.road ? { road: a.road } : {}) };
+  return { name, spot: joinParts([nearest || district, city]) || (a.country ?? ""), ...(city ? { city } : {}), ...(a.road ? { road: a.road } : {}) };
 }
 
 /** The place for these coordinates, from the cache or Nominatim; null if none or on error. */

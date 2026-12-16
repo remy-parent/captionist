@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errMsg } from "../../src/shared/errors";
-import { settleText, toggleLine, type TextAndLines } from "../../src/shared/lines";
+import { mapsUrl, settleText, type TextAndLines, toggleLine } from "../../src/shared/lines";
 import {
   DEFAULT_TONES,
   type ConfigResponse,
   type DraftDto,
   type DraftPatch,
+  type LineResponse,
   type PeopleInfo,
   type PhotoDto,
   type Profile,
@@ -219,9 +220,17 @@ export default function App() {
     void updateDraft(id, draftOf(id)?.status === "written" ? { caption: text, status: "approved" } : { caption: text });
   }
 
-  function editCaption(id: string, caption: string) {
+  /** Returns the index of the 📍 line if it was renamed in the text: its Wikipedia page has to be checked again. */
+  function editCaption(id: string, caption: string): number | null {
     const draft = draftOf(id);
-    if (draft) saveText(id, settleText(caption, draft.lines ?? [], draft.lang ?? "fr"));
+    if (!draft) return null;
+    const settled = settleText(caption, draft.lines ?? [], draft.lang ?? "fr", draft.city);
+    saveText(id, settled);
+    const at = settled.lines.findIndex((l) => l.kind === "place");
+    const place = settled.lines[at];
+    const before = draft.lines?.find((l) => l.kind === "place");
+    // With the user's own link, nothing to rebuild
+    return place?.on && place.url?.startsWith(mapsUrl("")) && place.text !== before?.text ? at : null;
   }
 
   /** `text`: what the caption box shows, saved or not. */
@@ -229,31 +238,38 @@ export default function App() {
     const draft = draftOf(id);
     const line = draft?.lines?.[index];
     if (!draft || !line) return;
-    const settled = settleText(text, draft.lines ?? [], draft.lang ?? "fr");
+    const settled = settleText(text, draft.lines ?? [], draft.lang ?? "fr", draft.city);
     // Settling can add a typed 📍 line before the others
     const shift = settled.lines.length - (draft.lines?.length ?? 0);
     saveText(id, toggleLine(settled.text, settled.lines, index + shift, on));
   }
 
-  /** Another proposal for one line. Returns a message when the line stays as it is. */
-  async function refreshLine(id: string, index: number): Promise<string | null> {
-    try {
-      await saving.current;
-      const r = await api.refreshLine({ id, index, includeMeta: settings.includeMeta, globalContext: settings.globalContext });
-      if (!r.found) return "Nothing else to propose.";
-      setPhotos((ps) =>
-        ps.map((p) => {
-          if (p.id !== id || !p.draft) return p;
-          const { caption, lines } = r.draft;
-          const status = p.draft.status === "written" ? r.draft.status : p.draft.status;
-          return { ...p, draft: { ...p.draft, caption, lines, status } };
-        }),
-      );
-      return null;
-    } catch (e) {
-      return errMsg(e);
-    }
+  /** Changes one line on the server, after the pending edits. Returns a message when something couldn't be done. */
+  function changeLine(id: string, call: () => Promise<LineResponse>): Promise<string | null> {
+    const result = saving.current.then(async () => {
+      try {
+        const r = await call();
+        setPhotos((ps) =>
+          ps.map((p) => {
+            if (p.id !== id || !p.draft) return p;
+            const { caption, lines, city } = r.draft;
+            const status = p.draft.status === "written" ? r.draft.status : p.draft.status;
+            return { ...p, draft: { ...p.draft, caption, lines, city, status } };
+          }),
+        );
+        return r.message ?? null;
+      } catch (e) {
+        return errMsg(e);
+      }
+    });
+    saving.current = result.then(() => undefined);
+    return result;
   }
+
+  const { includeMeta, globalContext } = settings;
+  /** Another proposal for one line (a place typed by the user is checked again instead). */
+  const refreshLine = (id: string, index: number) => changeLine(id, () => api.refreshLine({ id, index, includeMeta, globalContext }));
+  const editLine = (id: string, index: number, text: string) => changeLine(id, () => api.editLine({ id, index, text, includeMeta }));
 
   function approveAll() {
     for (const p of photos) if (p.draft?.status === "draft") void updateDraft(p.id, { status: "approved" });
@@ -361,6 +377,7 @@ export default function App() {
           onCaption={editCaption}
           onLine={checkLine}
           onRefreshLine={refreshLine}
+          onEditLine={editLine}
           generalTones={settings.tones}
           generalEmoji={settings.emoji}
           knownPeople={peopleInfo.known}

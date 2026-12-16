@@ -38,6 +38,8 @@ export type InfoLine = {
   url?: string;
   /** Checked: the line is in the caption text. */
   on: boolean;
+  /** Unchecked by the app when the place changed, because the page was about another one. */
+  paused?: boolean;
   /** Earlier proposals replaced with "Propose another": Claude avoids them. */
   tried?: string[];
 };
@@ -64,6 +66,8 @@ export type DraftDto = {
   place?: string;
   /** "gps": found from the photo's position (by Photos, or OpenStreetMap). "owner": typed by the user, kept over GPS. */
   placeSource?: "gps" | "owner";
+  /** Where the photo was taken: completes the search for a place typed by the user. */
+  city?: string;
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
   writtenAt?: string;
@@ -176,8 +180,10 @@ export type DraftPatch = {
 
 /** "Propose another" for one line of a draft. */
 export type RefreshLineRequest = { id: string; index: number; includeMeta: boolean; globalContext: string };
-/** `found` is false when there is nothing else to propose (the draft is then unchanged). */
-export type RefreshLineResponse = { draft: DraftDto; found: boolean };
+/** The user's own name for one line. An empty place goes back to the one proposed for the photo. */
+export type EditLineRequest = { id: string; index: number; text: string; includeMeta: boolean };
+/** `message`: what couldn't be done, for the user. */
+export type LineResponse = { draft: DraftDto; message?: string };
 
 export type CommitResult = { id: string; ok: boolean; error?: string };
 export type CommitResponse = { results: CommitResult[]; photos: PhotoDto[] };

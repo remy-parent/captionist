@@ -1,5 +1,6 @@
 // Finds a Wikipedia page and checks that it exists (MediaWiki API: free, no key) before linking to it.
 // Only titles and landmark names are sent. Any error means "no page": the line is simply left out.
+import { normWords } from "../shared/lines.js";
 import type { Lang } from "../shared/types.js";
 import { USER_AGENT } from "./places.js";
 import { createThrottle } from "./throttle.js";
@@ -18,6 +19,7 @@ type ApiQuery = {
     invalid?: boolean;
     pageprops?: { disambiguation?: string };
     langlinks?: { title?: string }[];
+    coordinates?: { lat: number; lon: number }[];
   }[];
   search?: { title: string }[];
 };
@@ -39,24 +41,25 @@ async function query(lang: Lang, params: Record<string, string>): Promise<ApiQue
   return result;
 }
 
-type Page = { title: string; translated?: string };
+type Position = { lat: number; lon: number };
+type Page = { title: string; translated?: string; position?: Position };
 
 /** The article with this title (redirects followed) and its title in `other`; null if there is no such article. */
 async function lookup(lang: Lang, title: string, other: Lang): Promise<Page | null> {
   if (!title || /[|#<>[\]{}]/.test(title)) return null; // not allowed in titles ("|" would ask for several pages)
   const { pages } = await query(lang, {
     redirects: "1",
-    prop: "pageprops|langlinks",
+    prop: "pageprops|langlinks|coordinates",
     ppprop: "disambiguation",
     lllang: other,
     titles: title,
   });
   const page = pages?.[0];
   if (!page?.title || page.ns !== 0 || page.missing || page.invalid || page.pageprops?.disambiguation !== undefined) return null;
-  return { title: page.title, translated: page.langlinks?.[0]?.title };
+  return { title: page.title, translated: page.langlinks?.[0]?.title, position: page.coordinates?.[0] };
 }
 
-const words = (s: string): string[] => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const words = (s: string): string[] => normWords(s).split(" ");
 
 export type Landmark = { name: string; city: string };
 
@@ -78,21 +81,41 @@ async function search(lang: Lang, { name, city }: Landmark, other: Lang): Promis
 
 const pageUrl = (lang: Lang, title: string) => `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
 
+/** Farther than this from the photo, a page is about another place with the same name. */
+const MAX_KM = 50;
+
+function isNear(page: Page, photo: Position | null | undefined, unknown: boolean): boolean {
+  if (!photo) return true;
+  if (!page.position) return unknown;
+  const rad = Math.PI / 180;
+  const north = (page.position.lat - photo.lat) * 111;
+  const east = (page.position.lon - photo.lon) * 111 * Math.cos(photo.lat * rad);
+  return Math.hypot(north, east) <= MAX_KM;
+}
+
 /**
  * The address of the article, in the caption's language if it exists there, else in English; null if neither.
- * `titleLang` is the language the title is written in.
+ * `titleLang` is the language the title is written in. `near`: where the photo was taken, when the article must be
+ * about a place there (compared here, not sent). Throws if Wikipedia can't be reached.
  */
-export async function wikipediaUrl(title: string, titleLang: Lang, lang: Lang, landmark: Landmark): Promise<string | null> {
-  try {
-    for (const l of new Set<Lang>([titleLang, lang, "en"])) {
-      const page = (await lookup(l, title, lang)) ?? (await search(l, landmark, lang));
-      if (!page) continue;
-      if (l === lang) return pageUrl(l, page.title);
-      if (page.translated) return pageUrl(lang, page.translated);
-      if (l === "en") return pageUrl(l, page.title);
-    }
-  } catch {
-    // offline, slow or refused
+export async function findArticle(title: string, titleLang: Lang, lang: Lang, landmark: Landmark, near?: Position | null): Promise<string | null> {
+  for (const l of new Set<Lang>([titleLang, lang, "en"])) {
+    const exact = await lookup(l, title, lang);
+    // A page without a position may not be about a place at all (a film, a brand…), unless its title has the city
+    const found = exact && isNear(exact, near, false) ? exact : await search(l, landmark, lang);
+    if (!found || !isNear(found, near, true)) continue;
+    if (l === lang) return pageUrl(l, found.title);
+    if (found.translated) return pageUrl(lang, found.translated);
+    if (l === "en") return pageUrl(l, found.title);
   }
   return null;
+}
+
+/** Same, but null too when Wikipedia is offline, slow or refuses. */
+export async function wikipediaUrl(...args: Parameters<typeof findArticle>): Promise<string | null> {
+  try {
+    return await findArticle(...args);
+  } catch {
+    return null;
+  }
 }

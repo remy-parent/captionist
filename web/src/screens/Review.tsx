@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { PhotoDto, Tone } from "../../../src/shared/types";
-import { formatMeta, PeopleEditor, StatusChip, Thumb, ToneChecks } from "../ui";
+import { lineName } from "../../../src/shared/lines";
+import { formatMeta, LineName, PeopleEditor, StatusChip, Thumb, ToneChecks } from "../ui";
 
 type Props = {
   photos: PhotoDto[];
@@ -9,11 +10,14 @@ type Props = {
   committing: boolean;
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
-  onCaption: (id: string, text: string) => void;
+  /** Returns the index of the 📍 line when it was renamed in the text: to be checked again with `onRefreshLine`. */
+  onCaption: (id: string, text: string) => number | null;
   /** Adds one line to the text shown in the caption box, or removes it; doesn't regenerate. */
   onLine: (id: string, text: string, index: number, on: boolean) => void;
-  /** Another proposal for one line. Resolves to a message when the line stays as it is. */
+  /** Another proposal for one line. Resolves to a message when something couldn't be done. */
   onRefreshLine: (id: string, index: number) => Promise<string | null>;
+  /** The user's own name for one line. */
+  onEditLine: (id: string, index: number, text: string) => Promise<string | null>;
   /** Empty feedback = plain regeneration. */
   onRegenerate: (id: string, feedback: string) => void;
   /** Tones checked when a photo has no draft of its own yet. */
@@ -70,6 +74,7 @@ export function Review(p: Props) {
           onCaption={p.onCaption}
           onLine={p.onLine}
           onRefreshLine={p.onRefreshLine}
+          onEditLine={p.onEditLine}
           onRegenerate={p.onRegenerate}
           generalTones={p.generalTones}
           onTones={p.onTones}
@@ -90,9 +95,10 @@ type RowProps = {
   error: string | undefined;
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
-  onCaption: (id: string, text: string) => void;
+  onCaption: (id: string, text: string) => number | null;
   onLine: (id: string, text: string, index: number, on: boolean) => void;
   onRefreshLine: (id: string, index: number) => Promise<string | null>;
+  onEditLine: (id: string, index: number, text: string) => Promise<string | null>;
   onRegenerate: (id: string, feedback: string) => void;
   generalTones: Tone[];
   onTones: (id: string, tones: Tone[]) => void;
@@ -112,6 +118,7 @@ function Row({
   onCaption,
   onLine,
   onRefreshLine,
+  onEditLine,
   onRegenerate,
   generalTones,
   onTones,
@@ -130,17 +137,23 @@ function Row({
   const [text, setText] = useState(draft?.caption ?? "");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
-  /** The line being replaced by another proposal. */
-  const [refreshing, setRefreshing] = useState<number | null>(null);
+  /** The line being changed on the server. */
+  const [working, setWorking] = useState<number | null>(null);
   const [lineMessage, setLineMessage] = useState<{ index: number; text: string } | null>(null);
-  const locked = generating || refreshing !== null;
+  const locked = generating || working !== null;
 
-  async function refresh(index: number) {
-    setRefreshing(index);
+  async function change(index: number, request: Promise<string | null>) {
+    setWorking(index);
     setLineMessage(null);
-    const message = await onRefreshLine(photo.id, index);
-    setRefreshing(null);
+    const message = await request;
+    setWorking(null);
     if (message) setLineMessage({ index, text: message });
+  }
+
+  function saveCaption() {
+    if (text === draft?.caption) return;
+    const renamed = onCaption(photo.id, text);
+    if (renamed !== null) void change(renamed, onRefreshLine(photo.id, renamed));
   }
 
   // A regeneration replaces the local text
@@ -197,9 +210,9 @@ function Row({
             rows={Math.max(2, text.split("\n").reduce((n, row) => n + (row.length > 90 ? 2 : 1), 0))}
             aria-label={`Caption for ${photo.filename}`}
             value={text}
-            disabled={refreshing !== null}
+            disabled={working !== null}
             onChange={(e) => setText(e.target.value)}
-            onBlur={() => text !== draft.caption && onCaption(photo.id, text)}
+            onBlur={saveCaption}
           />
         ) : (
           <div className="placeholder">
@@ -227,27 +240,36 @@ function Row({
 
         {draft?.lines?.length ? (
           <fieldset className="lines" disabled={locked}>
-            <legend className="muted small">Lines in the caption: check to add, uncheck to remove</legend>
+            <legend className="muted small">Lines in the caption: check to add, uncheck to remove, click a name to edit it</legend>
             {draft.lines.map((line, i) => (
               <div key={i} className="line">
                 <label className="check">
-                  <input type="checkbox" checked={line.on} onChange={(e) => onLine(photo.id, text, i, e.target.checked)} />
-                  <span>
-                    {line.emoji} {line.text || "Wikipedia"}
-                  </span>
+                  <input
+                    type="checkbox"
+                    aria-label={`${line.emoji} ${lineName(line)}`}
+                    checked={line.on}
+                    onChange={(e) => onLine(photo.id, text, i, e.target.checked)}
+                  />
+                  <span aria-hidden="true">{line.emoji}</span>
                 </label>
+                <LineName
+                  value={lineName(line)}
+                  // An empty place goes back to the one proposed for the photo
+                  allowEmpty={line.kind === "place"}
+                  onConfirm={(name) => void change(i, onEditLine(photo.id, i, name))}
+                />
                 {line.url ? (
                   <a className="small" href={line.url} target="_blank" rel="noreferrer">
                     Open link
                   </a>
                 ) : null}
-                <button type="button" className="refresh" aria-label="Propose another" title="Propose another" onClick={() => void refresh(i)}>
-                  <span className={refreshing === i ? "refresh-icon spinning" : "refresh-icon"} aria-hidden="true">
+                <button type="button" className="refresh" aria-label="Propose another" title="Propose another" onClick={() => void change(i, onRefreshLine(photo.id, i))}>
+                  <span className={working === i ? "refresh-icon spinning" : "refresh-icon"} aria-hidden="true">
                     ↻
                   </span>
                 </button>
                 <span className="muted small" role="status">
-                  {refreshing === i ? "Looking for another…" : lineMessage?.index === i ? lineMessage.text : ""}
+                  {working === i ? "Updating…" : lineMessage?.index === i ? lineMessage.text : ""}
                 </span>
               </div>
             ))}

@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import {
   normalizeNames,
   TONE_LABELS,
@@ -241,5 +241,44 @@ export function PeopleEditor({
         ))}
       </datalist>
     </div>
+  );
+}
+
+/** The name of a line under the caption: click to edit, Enter or leaving the field confirms, Escape cancels. */
+export function LineName({ value, allowEmpty, onConfirm }: { value: string; allowEmpty: boolean; onConfirm: (name: string) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const cancelled = useRef(false);
+
+  if (text === null) {
+    return (
+      <button type="button" className="line-name" title="Click to edit" aria-label={`Edit ${value}`} onClick={() => setText(value)}>
+        {value}
+      </button>
+    );
+  }
+  return (
+    <input
+      className="line-input"
+      aria-label={`New name for ${value}`}
+      autoFocus
+      value={text}
+      onFocus={(e) => {
+        cancelled.current = false;
+        e.target.select();
+      }}
+      onChange={(e) => setText(e.target.value)}
+      onKeyDown={(e) => {
+        // Enter also validates accents and characters being composed: not the name yet
+        if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+        e.preventDefault();
+        cancelled.current = e.key === "Escape";
+        e.currentTarget.blur();
+      }}
+      onBlur={() => {
+        const name = text.trim();
+        setText(null);
+        if (!cancelled.current && name !== value && (name || allowEmpty)) onConfirm(name);
+      }}
+    />
   );
 }

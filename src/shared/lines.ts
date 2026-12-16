@@ -8,6 +8,12 @@ export const encodeQuery = (s: string): string =>
   encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 /** Always a search by name: a photo's position never goes into a link. */
 export const mapsUrl = (name: string): string => `https://www.google.com/maps/search/?api=1&query=${encodeQuery(name)}`;
+/** Lower case, no accents or punctuation, single spaces. */
+export const normWords = (s: string): string =>
+  (s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
+/** "Parc de la Torse" → "Parc de la Torse, Aix-en-Provence", unless the user already gave a town. */
+export const withCity = (name: string, city?: string): string =>
+  !city || name.includes(",") || ` ${normWords(name)} `.includes(` ${normWords(city)} `) ? name : `${name}, ${city}`;
 export const recipeUrl = (food: string, lang: Lang): string =>
   `https://www.google.com/search?q=${encodeQuery(lang === "en" ? `${food} recipe` : `recette ${food}`)}`;
 
@@ -66,15 +72,16 @@ export function captionOnly(text: string, lines: InfoLine[] = []): string {
 
 export type TextAndLines = { text: string; lines: InfoLine[] };
 
-const linkFor = (line: InfoLine, text: string, lang: Lang): string | undefined =>
-  line.kind === "place" ? mapsUrl(text) : line.kind === "recipe" ? recipeUrl(text, lang) : undefined;
+/** The link for a name typed by the user. `city`: where the photo was taken. */
+export const linkFor = (line: InfoLine, text: string, lang: Lang, city?: string): string | undefined =>
+  line.kind === "place" ? mapsUrl(withCity(text, city)) : line.kind === "recipe" ? recipeUrl(text, lang) : undefined;
 
 /**
  * After the user edited the text: a line no longer there is unchecked, an edited one keeps the user's version.
  * A renamed place or dish gets a new link, unless the user removed or replaced the link. A typed "📍 name" becomes
  * a place line. Everything else in the text is left as is.
  */
-export function settleText(text: string, lines: InfoLine[], lang: Lang): TextAndLines {
+export function settleText(text: string, lines: InfoLine[], lang: Lang, city?: string): TextAndLines {
   const rows = text.split("\n");
   const found = matchRows(rows, lines);
   const next = lines.map((line): InfoLine => ({ ...line, on: false }));
@@ -93,7 +100,7 @@ export function settleText(text: string, lines: InfoLine[], lang: Lang): TextAnd
     if (typed.text === old.text) {
       if (retyped) url = old.url;
     } else if (typed.text && (retyped || (old.url && typed.url === old.url))) {
-      url = linkFor(old, typed.text, lang) ?? typed.url;
+      url = linkFor(old, typed.text, lang, city) ?? typed.url;
     }
     const edited = { ...old, text: typed.text, url, on: true };
     if (url !== typed.url) rows[r] = formatLine(edited);
@@ -104,7 +111,7 @@ export function settleText(text: string, lines: InfoLine[], lang: Lang): TextAnd
     const r = rows.findIndex((row) => afterEmoji(row, PLACE));
     const typed = parseBody(afterEmoji(rows[r] ?? "", PLACE) ?? "");
     if (typed.text) {
-      const place: InfoLine = { kind: "place", emoji: PLACE, text: typed.text, url: typed.url ?? mapsUrl(typed.text), on: true };
+      const place: InfoLine = { kind: "place", emoji: PLACE, text: typed.text, url: typed.url ?? mapsUrl(withCity(typed.text, city)), on: true };
       if (!typed.url) rows[r] = formatLine(place);
       next.unshift(place);
     }
@@ -140,6 +147,18 @@ export function replaceLine(text: string, lines: InfoLine[], index: number, line
   if (at >= 0) rows[at] = formatLine(line);
   return { text: rows.join("\n"), lines: lines.map((l, i) => (i === index ? line : l)) };
 }
+
+/** The title of a Wikipedia page, from its address. */
+export function wikiTitle(url: string | undefined): string {
+  try {
+    return decodeURIComponent(url?.split("/wiki/")[1]?.split(/[?#]/)[0] ?? "").replace(/_/g, " ");
+  } catch {
+    return "";
+  }
+}
+
+/** What a line says, in words: shown and edited on the review screen, and sent to Claude to avoid repeats. */
+export const lineName = (line: InfoLine): string => line.text || wikiTitle(line.url);
 
 /** Drafts saved when the lines were stored beside the caption (no `kind`): puts the checked ones into the text. */
 export function upgradeDraft<D extends { caption: string; lines?: InfoLine[] }>(draft: D): D {

@@ -185,6 +185,17 @@ textarea:disabled { background: var(--bg); }
 .line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
 .line .check { min-height: 32px; gap: 8px; }
 .line .check input { flex: none; }
+.line-name {
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: text;
+  min-height: 32px; padding: 2px 6px; margin-left: -8px; border-radius: 6px;
+}
+.line-name:hover:not(:disabled) { background: var(--bg); text-decoration: underline dotted; }
+.line-name:focus-visible { outline: 2px solid var(--accent); }
+.line-name:disabled { cursor: default; color: var(--muted); }
+.line-input {
+  flex: 1; min-width: 200px; max-width: 520px; padding: 4px 8px; border: 1px solid var(--ctl); border-radius: 8px;
+  background: var(--surface); font: inherit;
+}
 .line a { color: var(--accent-ink); }
 .refresh {
   border: 0; background: none; color: inherit; cursor: pointer; padding: 0;

@@ -3,13 +3,14 @@ import type {
   ConfigResponse,
   DraftDto,
   DraftPatch,
+  EditLineRequest,
   ExamplesResponse,
   GenerateEvent,
   GenerateRequest,
+  LineResponse,
   PhotosResponse,
   Profile,
   RefreshLineRequest,
-  RefreshLineResponse,
   SelectionProgress,
 } from "../../src/shared/types";
 
@@ -70,7 +71,9 @@ export const api = {
   /** `examples`: number of style examples saved after this edit. */
   saveDraft: (patch: DraftPatch) => post<{ draft: DraftDto; examples: number }>("/api/draft", patch),
   /** "Propose another" for one line under a caption. */
-  refreshLine: (req: RefreshLineRequest) => post<RefreshLineResponse>("/api/line", req),
+  refreshLine: (req: RefreshLineRequest) => post<LineResponse>("/api/line", req),
+  /** The user's own name for one line. */
+  editLine: (req: EditLineRequest) => post<LineResponse>("/api/line/edit", req),
   examples: () => get<ExamplesResponse>("/api/examples"),
   clearExamples: () => post<ExamplesResponse>("/api/examples/clear"),
   commit: (ids?: string[]) => post<CommitResponse>("/api/commit", { ids }),

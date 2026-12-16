@@ -37,7 +37,7 @@ export function placeFromArchive(data: Uint8Array): Place | null {
   const city = str(address._city);
   const country = str(address._country);
   // At home: the city only
-  if (info?.isHome === true) return city ? { name: joinParts([city, country]), spot: city } : null;
+  if (info?.isHome === true) return city ? { name: joinParts([city, country]), spot: city, city } : null;
   // From the smallest area to the largest
   const named = (type: number) => str(infos.find((p) => p?.placeType === type && str(p.name))?.name);
   const street = withoutNumber(str(address._street));
@@ -45,7 +45,7 @@ export function placeFromArchive(data: Uint8Array): Place | null {
   const isAddress = poi !== undefined && (ADDRESS.test(poi) || withoutNumber(poi) === street);
   const nearest = (isAddress ? undefined : poi) ?? str(address._subLocality) ?? named(NEIGHBOURHOOD);
   const spot = joinParts([nearest, city]);
-  return spot ? { name: joinParts([nearest, city, country]), spot } : null;
+  return spot ? { name: joinParts([nearest, city, country]), spot, ...(city ? { city } : {}) } : null;
 }
 
 /** The places Photos has for these photos. A photo without one is simply missing from the result. */
