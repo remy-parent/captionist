@@ -24,7 +24,7 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Two styles, two languages.** Short (~15 words) or rich (2–3 sentences); French or English captions.
 - **Headless CLI** for scripting, when you don't need the review step.
 
-The web UI itself is currently in French.
+The web UI is in English; captions can be written in French or English.
 
 ## Requirements
 
@@ -157,3 +157,7 @@ It covers the full workflow (selection, SSE generation, prompt content, edit/app
 ## How this was built
 
 Built with AI assistance (Claude), from feasibility research to tests. The process, what was decided by a human versus proposed by the AI, and exactly what was and wasn't verified are documented in [docs/ai-assisted-development.md](docs/ai-assisted-development.md).
+
+## License
+
+[MIT](LICENSE)

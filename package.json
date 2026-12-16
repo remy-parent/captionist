@@ -2,6 +2,7 @@
   "name": "captionist",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Describe selected Photos.app pictures with Claude",
   "scripts": {
