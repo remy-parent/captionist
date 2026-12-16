@@ -154,5 +154,15 @@ textarea:disabled { background: var(--bg); }
 .list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
 .li-thumb { flex: none; width: 72px; }
 .li-text { flex: 1; min-width: 0; }
+.list .btn { flex: none; }
 .done-actions, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .done-actions { border-top: 1px solid var(--line); padding-top: 16px; }
+.copy-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.copyable { cursor: copy; border-radius: 6px; }
+.copyable:hover { color: var(--ink); background: var(--bg); }
+/* Off-screen but selectable (unlike display: none), for the ⌘C fallback of "Copy all" */
+.copy-buffer { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}

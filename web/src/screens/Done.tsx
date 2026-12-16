@@ -1,5 +1,46 @@
+import { useEffect, useRef, useState } from "react";
 import type { PhotoDto } from "../../../src/shared/types";
 import { Thumb } from "../ui";
+
+type CopyState = { key: string; ok: boolean } | null;
+
+/** Selects an element's text (fallback when the clipboard API is refused): the user can press ⌘C. */
+function selectText(el: HTMLElement) {
+  if (el instanceof HTMLTextAreaElement) {
+    el.focus();
+    el.select();
+    return;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+
+/** Copies text; `state` says which item was copied (or only selected) for ~1.5 s. */
+function useCopy() {
+  const [state, setState] = useState<CopyState>(null);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  async function copy(key: string, text: string, fallback: HTMLElement | null) {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      if (fallback) selectText(fallback);
+    }
+    setState({ key, ok });
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState(null), 1500);
+  }
+
+  const label = (key: string, idle: string) =>
+    state?.key === key ? (state.ok ? "Copied ✓" : "Press ⌘C") : idle;
+  return { state, copy, label };
+}
 
 type Props = {
   photos: PhotoDto[];
@@ -15,6 +56,11 @@ export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
   const skipped = photos.filter((p) => p.draft?.status === "skipped").length;
   const rest = pending + skipped;
   const n = written.length;
+  const { state, copy, label } = useCopy();
+  const captionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const allRef = useRef<HTMLTextAreaElement>(null);
+  const allText = written.map((p) => p.draft?.caption ?? "").join("\n");
+  const copyOne = (p: PhotoDto) => void copy(p.id, p.draft?.caption ?? "", captionRefs.current[p.id] ?? null);
 
   return (
     <main className="done">
@@ -35,14 +81,40 @@ export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
 
         {n > 0 ? (
           <>
+            <div className="copy-bar">
+              <button type="button" className="btn" onClick={() => void copy("all", allText, allRef.current)}>
+                {label("all", `Copy all (${n})`)}
+              </button>
+              <span className="muted small">One caption per line. Click a caption to copy it.</span>
+              {/* Holds every caption so it can be selected for ⌘C if the clipboard API is refused */}
+              <textarea ref={allRef} className="copy-buffer" readOnly tabIndex={-1} aria-hidden="true" value={allText} />
+            </div>
             <ul className="list">
               {written.map((p) => (
                 <li key={p.id}>
                   <div className="li-thumb"><Thumb photo={p} /></div>
                   <div className="li-text">
                     <strong>{p.filename}</strong>
-                    <div className="muted">{p.draft?.caption}</div>
+                    {/* Mouse shortcut; the Copy button next to it is the keyboard path */}
+                    <div
+                      ref={(el) => {
+                        captionRefs.current[p.id] = el;
+                      }}
+                      className="muted copyable"
+                      title="Click to copy"
+                      onClick={() => copyOne(p)}
+                    >
+                      {p.draft?.caption}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label={`Copy the caption of ${p.filename}`}
+                    onClick={() => copyOne(p)}
+                  >
+                    {label(p.id, "Copy")}
+                  </button>
                   <button type="button" className="btn" disabled={busy} onClick={() => onUndo([p.id])}>
                     Undo
                   </button>
@@ -57,6 +129,10 @@ export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
             </div>
           </>
         ) : null}
+        {/* Announces the result to screen readers */}
+        <span className="sr-only" aria-live="polite">
+          {state ? (state.ok ? "Copied to the clipboard." : "Copy failed: the text is selected, press Command C.") : ""}
+        </span>
       </section>
 
       <section className="panel-card">
