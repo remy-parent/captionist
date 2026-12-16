@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { PhotoDto } from "../../../src/shared/types";
-import { formatMeta, StatusChip, Thumb } from "../ui";
+import type { PhotoDto, Tone } from "../../../src/shared/types";
+import { formatMeta, StatusChip, Thumb, ToneChecks } from "../ui";
 
 type Props = {
   photos: PhotoDto[];
@@ -12,6 +12,10 @@ type Props = {
   onCaption: (id: string, text: string) => void;
   /** Empty feedback = plain regeneration. */
   onRegenerate: (id: string, feedback: string) => void;
+  /** Tones checked when a photo has no draft of its own yet. */
+  generalTones: Tone[];
+  /** New tones for one photo: regenerates its caption. */
+  onTones: (id: string, tones: Tone[]) => void;
   onApproveAll: () => void;
   onCommit: () => void;
 };
@@ -53,6 +57,8 @@ export function Review(p: Props) {
           onToggleSkip={p.onToggleSkip}
           onCaption={p.onCaption}
           onRegenerate={p.onRegenerate}
+          generalTones={p.generalTones}
+          onTones={p.onTones}
         />
       ))}
     </main>
@@ -67,10 +73,14 @@ type RowProps = {
   onToggleSkip: (id: string) => void;
   onCaption: (id: string, text: string) => void;
   onRegenerate: (id: string, feedback: string) => void;
+  generalTones: Tone[];
+  onTones: (id: string, tones: Tone[]) => void;
 };
 
-function Row({ photo, generating, error, onToggleApprove, onToggleSkip, onCaption, onRegenerate }: RowProps) {
+function Row({ photo, generating, error, onToggleApprove, onToggleSkip, onCaption, onRegenerate, generalTones, onTones }: RowProps) {
   const draft = photo.draft;
+  // The tones the current caption was written with (drafts saved before tones existed: funny)
+  const tones: Tone[] = draft ? (draft.tones?.length ? draft.tones : ["funny"]) : generalTones;
   const [text, setText] = useState(draft?.caption ?? "");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -154,6 +164,16 @@ function Row({ photo, generating, error, onToggleApprove, onToggleSkip, onCaptio
             )}
           </div>
         )}
+
+        {!photo.error ? (
+          <ToneChecks
+            legend="Tones"
+            compact
+            value={tones}
+            disabled={generating}
+            onChange={(next) => onTones(photo.id, next)}
+          />
+        ) : null}
 
         {replaces ? <div className="muted small">Will replace the current caption: “{replaces}”</div> : null}
 

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { errMsg } from "../../src/shared/errors";
-import type { ConfigResponse, DraftDto, DraftPatch, PhotoDto } from "../../src/shared/types";
+import { DEFAULT_TONES, type ConfigResponse, type DraftDto, type DraftPatch, type PhotoDto, type Tone } from "../../src/shared/types";
 import { api } from "./api";
 import { Done } from "./screens/Done";
 import { Review } from "./screens/Review";
 import { Select, type Settings } from "./screens/Select";
 import { Header, type Step } from "./ui";
 
-const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr" };
+const DEFAULT_SETTINGS: Settings = { globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: DEFAULT_TONES };
 
 type Busy = "load" | "generate" | "commit" | "undo" | null;
 
@@ -55,8 +55,20 @@ export default function App() {
     }
   }
 
-  async function generate(ids: string[], feedback?: Record<string, string>) {
+  /**
+   * `perPhotoTones` sets the tones of some photos; the others use the general tones.
+   * From the review screen, `keepTones` keeps each photo's current tones (those of its draft).
+   */
+  async function generate(
+    ids: string[],
+    opts: { feedback?: Record<string, string>; perPhotoTones?: Record<string, Tone[]>; keepTones?: boolean } = {},
+  ) {
     if (ids.length === 0) return;
+    const perPhotoTones: Record<string, Tone[]> = {};
+    if (opts.keepTones) {
+      for (const p of photos) if (ids.includes(p.id) && p.draft?.tones?.length) perPhotoTones[p.id] = p.draft.tones;
+    }
+    Object.assign(perPhotoTones, opts.perPhotoTones);
     setBusy("generate");
     setBanner(null);
     setErrors((current) => {
@@ -65,7 +77,7 @@ export default function App() {
       return next;
     });
     try {
-      await api.generate({ ids, ...settings, perPhoto, feedback }, (event) => {
+      await api.generate({ ids, ...settings, perPhoto, perPhotoTones, feedback: opts.feedback }, (event) => {
         if (event.type === "draft") {
           setPhotos((ps) => ps.map((p) => (p.id === event.id ? { ...p, draft: event.draft } : p)));
         } else if (event.type === "error") {
@@ -207,7 +219,11 @@ export default function App() {
           onToggleApprove={toggleApprove}
           onToggleSkip={toggleSkip}
           onCaption={editCaption}
-          onRegenerate={(id, feedback) => void generate([id], feedback.trim() ? { [id]: feedback.trim() } : undefined)}
+          generalTones={settings.tones}
+          onRegenerate={(id, feedback) =>
+            void generate([id], { feedback: feedback.trim() ? { [id]: feedback.trim() } : undefined, keepTones: true })
+          }
+          onTones={(id, tones) => void generate([id], { perPhotoTones: { [id]: tones } })}
           onApproveAll={approveAll}
           onCommit={() => void commit()}
         />

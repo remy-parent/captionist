@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { DraftStatus, PhotoDto } from "../../src/shared/types";
+import { TONE_LABELS, TONES, type DraftStatus, type PhotoDto, type Tone } from "../../src/shared/types";
 
 export type Step = "select" | "review" | "done";
 
@@ -104,5 +104,43 @@ export function Thumb({ photo }: { photo: PhotoDto }) {
     <div className="thumb thumb-empty" role="img" aria-label={photo.filename}>
       preview unavailable
     </div>
+  );
+}
+
+/** Tone checkboxes. Several can be checked; the last checked one can't be unchecked. */
+export function ToneChecks({
+  legend,
+  value,
+  onChange,
+  disabled = false,
+  compact = false,
+}: {
+  legend: string;
+  value: Tone[];
+  onChange: (tones: Tone[]) => void;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <fieldset className={compact ? "tones tones-compact" : "tones"} disabled={disabled}>
+      <legend className={compact ? "muted small" : "label"}>{legend}</legend>
+      <div className="tones-list">
+        {TONES.map((tone) => {
+          const checked = value.includes(tone);
+          const last = checked && value.length === 1;
+          return (
+            <label key={tone} className="check" title={last ? "At least one tone" : undefined}>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={last}
+                onChange={(e) => onChange(TONES.filter((t) => (t === tone ? e.target.checked : value.includes(t))))}
+              />
+              {TONE_LABELS[tone]}
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
   );
 }

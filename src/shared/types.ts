@@ -5,11 +5,31 @@ export type Lang = "fr" | "en";
 export type Style = "short" | "rich";
 export type DraftStatus = "draft" | "approved" | "skipped" | "written";
 
+/** Caption tones, in display order. Several can be blended into one caption. */
+export const TONES = ["funny", "tender", "nostalgic", "deadpan", "poetic"] as const;
+export type Tone = (typeof TONES)[number];
+export const TONE_LABELS: Record<Tone, string> = {
+  funny: "Funny",
+  tender: "Tender",
+  nostalgic: "Nostalgic",
+  deadpan: "Deadpan",
+  poetic: "Poetic",
+};
+export const DEFAULT_TONES: Tone[] = ["funny"];
+
+/** Known tones only, without duplicates, in display order (may be empty). */
+export function normalizeTones(value: unknown): Tone[] {
+  const list: unknown[] = Array.isArray(value) ? value : [];
+  return TONES.filter((t) => list.includes(t));
+}
+
 export type DraftDto = {
   caption: string;
   status: DraftStatus;
   /** Context entered for this photo at generation time. */
   photoContext?: string;
+  /** Tones the caption was written with (missing in drafts saved before tones existed = funny). */
+  tones?: Tone[];
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
   writtenAt?: string;
@@ -37,7 +57,11 @@ export type GenerateRequest = {
   includeMeta: boolean;
   style: Style;
   lang: Lang;
+  /** General tones, used for every photo without its own entry in perPhotoTones. At least one. */
+  tones: Tone[];
   perPhoto: Record<string, string>;
+  /** Tones chosen for one photo on the review screen (key = photo id). */
+  perPhotoTones?: Record<string, Tone[]>;
   /** User feedback for regeneration (key = photo id). */
   feedback?: Record<string, string>;
 };

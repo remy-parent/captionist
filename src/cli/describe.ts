@@ -1,4 +1,4 @@
-// Headless CLI: describes the photos selected in Photos and writes the captions directly.
+// Headless CLI: captions the photos selected in Photos and writes the captions directly.
 // To review before writing, use the UI (`npm start`).
 import Anthropic from "@anthropic-ai/sdk";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -9,12 +9,13 @@ import { DEFAULT_MODEL, describeImage } from "../core/claude.js";
 import { prepareImage } from "../core/images.js";
 import { getSelection, setDescription } from "../core/photos.js";
 import { mapPool } from "../core/pool.js";
-import type { Lang, Style } from "../shared/types.js";
+import { normalizeTones, TONES, type Lang, type Style } from "../shared/types.js";
 
 const { values: opts } = parseArgs({
   options: {
     lang: { type: "string", default: "fr" },
     style: { type: "string", default: "short" },
+    tones: { type: "string", default: "funny" },
     context: { type: "string", default: "" },
     "with-meta": { type: "boolean", default: false },
     model: { type: "string", default: DEFAULT_MODEL },
@@ -31,6 +32,8 @@ const concurrency = Math.max(1, Number(opts.concurrency ?? "3") || 3);
 const overwrite = opts.overwrite ?? false;
 const dryRun = opts["dry-run"] ?? false;
 const withMeta = opts["with-meta"] ?? false;
+const toneNames = (opts.tones ?? "funny").split(",").map((t) => t.trim()).filter(Boolean);
+const tones = normalizeTones(toneNames);
 
 async function main(): Promise<void> {
   if (!process.env.ANTHROPIC_API_KEY) {
@@ -45,6 +48,10 @@ async function main(): Promise<void> {
     console.error("--style must be one of: short | rich");
     process.exit(1);
   }
+  if (tones.length === 0 || tones.length !== new Set(toneNames).size) {
+    console.error(`--tones must be a comma-separated list of: ${TONES.join(" | ")}`);
+    process.exit(1);
+  }
 
   const selection = await getSelection();
   if (selection.length === 0) {
@@ -52,7 +59,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const todo = overwrite ? selection : selection.filter((p) => !p.description);
-  console.log(`${selection.length} selected, ${todo.length} to describe${dryRun ? " (dry-run)" : ""}`);
+  console.log(`${selection.length} selected, ${todo.length} to caption${dryRun ? " (dry-run)" : ""}`);
   if (todo.length === 0) return;
 
   const client = new Anthropic();
@@ -67,6 +74,7 @@ async function main(): Promise<void> {
           imageBase64: (await readFile(fullPath)).toString("base64"),
           lang,
           style,
+          tones,
           globalContext: opts.context,
           date: withMeta ? photo.date : null,
           location: withMeta ? photo.location : null,

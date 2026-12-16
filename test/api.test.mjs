@@ -142,7 +142,7 @@ describe("draft → review → commit workflow", () => {
     const [p1, p2, p3] = photos;
     const events = await generate({
       ids: [p1.id, p2.id, p3.id], globalContext: "Week-end à Lisbonne", includeMeta: true, style: "short", lang: "fr",
-      perPhoto: { [p1.id]: "À gauche : Camille" },
+      tones: ["funny"], perPhoto: { [p1.id]: "À gauche : Camille" },
     });
     assert.equal(events.filter((e) => e.type === "draft").length, 2); // the video is skipped
     assert.equal(events.at(-1).type, "done");
@@ -153,10 +153,19 @@ describe("draft → review → commit workflow", () => {
     assert.match(withContext.text, /Position GPS \(latitude, longitude\) : 38\.7223, -9\.1393/);
     assert.ok(mock.calls.every((c) => c.imageType === "image/jpeg" && c.model === "claude-haiku-5-5"));
     assert.ok(!mock.calls.find((c) => !c.text.includes("Camille")).text.includes("GPS"), "photo 2 has no location");
+    assert.match(withContext.text, /Écris la légende de cette photo en tenant compte du contexte\./);
+    // Social-style caption, not a description
+    assert.match(withContext.system, /comme son propriétaire la commenterait en la publiant sur un réseau social/);
+    assert.match(withContext.system, /première personne/);
+    assert.match(withContext.system, /Pas de hashtags, au maximum un emoji, pas de guillemets/);
+    assert.match(withContext.system, /N'invente jamais de prénom ni de lieu/);
+    assert.match(withContext.system, /^Ton : drôle/m);
+    assert.ok(!/Décris|description/.test(withContext.system + withContext.text));
 
     const list = (await getJson("/api/photos")).photos;
     assert.equal(draftOf(list, p1.id).status, "draft");
     assert.equal(draftOf(list, p1.id).photoContext, "À gauche : Camille");
+    assert.deepEqual(draftOf(list, p1.id).tones, ["funny"]);
   });
 
   it("lets the user edit and approve a draft, and never lets the client set 'written'", async () => {
@@ -181,11 +190,13 @@ describe("draft → review → commit workflow", () => {
 
   it("regenerates with feedback, sending the previous caption back to the model", async () => {
     const [p1] = photos;
-    await generate({ ids: [p1.id], globalContext: "", includeMeta: false, style: "rich", lang: "en", perPhoto: {}, feedback: { [p1.id]: "plus court" } });
+    await generate({ ids: [p1.id], globalContext: "", includeMeta: false, style: "rich", lang: "en", tones: ["funny"], perPhoto: {}, feedback: { [p1.id]: "plus court" } });
     const last = mock.calls.at(-1);
     assert.match(last.text, /Previous caption : Légende éditée à la main\./);
     assert.match(last.text, /User feedback : plus court/);
-    assert.match(last.system, /You write the caption/);
+    assert.match(last.system, /You write the caption for a photo the way its owner would comment on it/);
+    assert.match(last.system, /^Tone: funny/m);
+    assert.match(last.system, /^Length: 2 to 3 sentences\./m);
     assert.ok(!last.text.includes("GPS"));
     const d = draftOf((await getJson("/api/photos")).photos, p1.id);
     assert.equal(d.status, "draft");
@@ -216,6 +227,39 @@ describe("draft → review → commit workflow", () => {
     assert.ok(saved[p1.id] && saved[p2.id]);
   });
 
+  it("blends several tones into one caption and lets one photo use its own tones", async () => {
+    const [p1, p2] = photos;
+    const events = await generate({
+      ids: [p1.id, p2.id], globalContext: "", includeMeta: false, style: "short", lang: "fr",
+      tones: ["nostalgic", "funny", "nostalgic", "sarcastic"], // unknown and duplicate tones are dropped
+      perPhoto: { [p1.id]: "photo un", [p2.id]: "photo deux" },
+      perPhotoTones: { [p1.id]: ["tender"] },
+    });
+    assert.equal(events.filter((e) => e.type === "draft").length, 2);
+    const call = (word) => mock.calls.findLast((c) => c.text.includes(word));
+    assert.match(call("photo un").system, /^Ton : tendre/m);
+    assert.ok(!call("photo un").system.includes("Mélange"));
+    // Blended, in display order whatever the order sent
+    assert.match(call("photo deux").system, /^Mélange ces tons dans une seule légende : drôle \(.*\) ; nostalgique \(.*\)\.$/m);
+
+    const list = (await getJson("/api/photos")).photos;
+    assert.deepEqual(draftOf(list, p1.id).tones, ["tender"]);
+    assert.deepEqual(draftOf(list, p2.id).tones, ["funny", "nostalgic"]);
+    const saved = JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"));
+    assert.deepEqual(saved[p2.id].tones, ["funny", "nostalgic"], "tones are stored with the draft");
+  });
+
+  it("requires at least one valid tone", async () => {
+    const [p1] = photos;
+    const calls = mock.calls.length;
+    for (const tones of [[], ["sarcastic"], undefined]) {
+      const res = await fetch(base + "/api/generate", post({ ids: [p1.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones, perPhoto: {} }));
+      assert.equal(res.status, 400);
+      assert.match((await res.json()).error, /At least one tone/);
+    }
+    assert.equal(mock.calls.length, calls, "nothing is sent to the model");
+  });
+
   it("reports why a response had no caption (thinking used the whole max_tokens)", async () => {
     const [p1] = photos;
     mock.queue.push({
@@ -226,7 +270,7 @@ describe("draft → review → commit workflow", () => {
       usage: { input_tokens: 1, output_tokens: 4000 },
     });
     const before = draftOf((await getJson("/api/photos")).photos, p1.id);
-    const events = await generate({ ids: [p1.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", perPhoto: {} });
+    const events = await generate({ ids: [p1.id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {} });
     assert.deepEqual(events.map((e) => e.type), ["error", "done"]);
     assert.equal(events[0].message, "no caption in the response (stop_reason: max_tokens)");
     assert.ok(mock.calls.at(-1).maxTokens >= 4000, "leaves room for thinking");

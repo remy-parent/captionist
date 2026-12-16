@@ -1,7 +1,7 @@
-import type { Lang, PhotoDto, Style } from "../../../src/shared/types";
-import { Chip, formatMeta, Segmented, StatusChip, Thumb } from "../ui";
+import type { Lang, PhotoDto, Style, Tone } from "../../../src/shared/types";
+import { Chip, formatMeta, Segmented, StatusChip, Thumb, ToneChecks } from "../ui";
 
-export type Settings = { globalContext: string; includeMeta: boolean; style: Style; lang: Lang };
+export type Settings = { globalContext: string; includeMeta: boolean; style: Style; lang: Lang; tones: Tone[] };
 
 type Props = {
   photos: PhotoDto[];
@@ -109,6 +109,13 @@ export function Select(p: Props) {
               onChange={(lang) => p.onSettings({ ...settings, lang })}
             />
           </div>
+        </div>
+
+        <div className="field">
+          <ToneChecks legend="Tones" value={settings.tones} onChange={(tones) => p.onSettings({ ...settings, tones })} />
+          <span className="muted small">
+            Checked for every photo; you can change them per photo when reviewing. Several tones are blended into one caption.
+          </span>
         </div>
 
         <hr />

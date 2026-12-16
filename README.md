@@ -1,15 +1,17 @@
 # Captionist
 
-Write captions for the photos you select in **Photos.app** (macOS) with Claude, and **review every caption before anything is written** to your library.
+Write captions for the photos you select in **Photos.app** (macOS) with Claude, the way you would comment them when posting on social media, and **review every caption before anything is written** to your library.
 
 > **Status: alpha.** The Node/TypeScript side is covered by automated tests. The macOS scripting layer (`src/core/photos.jxa.js`) has **not yet been run against a real Photos library** — see [Status and limitations](#status-and-limitations).
 
 ## What it does
 
 1. Select photos in Photos.app.
-2. Add context in a local web UI (a note for the whole batch, a note per photo), then let Claude draft one caption per photo.
+2. Add context in a local web UI (a note for the whole batch, a note per photo), pick tones, then let Claude draft one caption per photo.
 3. Edit, approve, regenerate (with feedback) or skip each draft.
 4. Write only the approved captions into Photos. Every write can be undone.
+
+Captions don't describe the picture: they react to the moment, in the first person ("Hum, du chocolat pour moi" rather than "Chocolate on a table"), with no hashtags, at most one emoji, and no invented names or places.
 
 Captions are stored in Photos' own **Description** field, so with iCloud Photos they sync to your other devices.
 
@@ -18,6 +20,7 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Draft → review → commit.** Nothing touches the library until a caption is explicitly approved.
 - **Context you control.** Batch-level and per-photo notes are sent with the image. Claude is instructed never to identify people; names only come from your notes.
 - **Optional metadata.** Capture date and GPS position can be included as hints (off with one checkbox).
+- **Tones.** Funny (default), Tender, Nostalgic, Deadpan, Poetic. Check several and Claude blends them into one caption. The tones chosen before generating apply to every photo; each photo can then get its own, which regenerates its caption. Tones are saved with the draft.
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
 - **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
 - **Resumable.** Drafts persist in `~/.captionist/drafts.json`, so closing the tab loses nothing.
@@ -50,13 +53,14 @@ Select photos in Photos.app first, then load the selection in the UI.
 ### CLI (no review step)
 
 ```bash
-npm run cli -- --lang en --style rich --context "Trip to Lisbon" --with-meta --dry-run
+npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to Lisbon" --with-meta --dry-run
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--lang fr\|en` | `fr` | Caption language |
 | `--style short\|rich` | `short` | Caption length |
+| `--tones a,b` | `funny` | Comma-separated tones, blended into one caption: `funny`, `tender`, `nostalgic`, `deadpan`, `poetic` |
 | `--context "…"` | – | Context applied to the whole batch |
 | `--with-meta` | off | Send date and GPS position as hints |
 | `--model` | `claude-haiku-5-5` | Claude model |
@@ -141,14 +145,14 @@ It covers the full workflow (selection, SSE generation, prompt content, edit/app
 
 - **JXA layer not validated on real macOS.** `list`/`export`/`set` follow Photos' documented scripting dictionary but have only been exercised through test fakes. Property access details (for instance reading `location` or `description` through JXA) are the first thing to check on a real library.
 - The front end is type-checked, built and server-rendered in tests, but its interactive behavior has not been tested in a browser yet.
-- **The real Claude API has not been called yet.** The SDK integration is exercised against a fake API (request shape and prompt content are asserted), so caption quality is unevaluated and there is no eval set.
+- **Caption quality is not evaluated.** The real Claude API has only been tried by hand on a few photos. Automated tests use a fake API (request shape and prompt content are asserted), and there is no eval set.
 - Videos and photos whose original lives only in iCloud may fail to export; they are reported per photo.
 - Single user, local only: no authentication beyond the localhost restrictions.
 
 ## Roadmap
 
 - Validate and harden the JXA layer on a real library; add a smoke-test script to run on a Mac.
-- Menu-bar app with a global shortcut (⌥⌘D) to describe the current selection, then open the review UI.
+- Menu-bar app with a global shortcut (⌥⌘D) to caption the current selection, then open the review UI.
 - `--interactive` terminal review mode.
 - Place names from GPS (reverse geocoding) instead of raw coordinates.
 - UI internationalization; a setting for "review every photo" vs "approve all by default".
