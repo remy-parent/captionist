@@ -314,7 +314,7 @@ describe("draft → review → commit workflow", () => {
     assert.match(withContext.text, /Écris la légende de cette photo en tenant compte du contexte\./);
     // Social-style caption, not a description
     assert.match(withContext.system, /comme son propriétaire la commenterait en la publiant sur un réseau social/);
-    assert.match(withContext.system, /première personne/);
+    assert.match(withContext.system, /du point de vue du propriétaire/);
     assert.match(withContext.system, /Pas de hashtags, pas de guillemets/);
     assert.match(withContext.system, /^Aucun emoji\.$/m, "no emoji by default");
     assert.match(withContext.system, /N'invente jamais de prénom ni de lieu/);
@@ -764,6 +764,64 @@ describe("draft → review → commit workflow", () => {
       const en = mock.calls.at(-1);
       assert.match(en.text, /^People in the photo : Léo$/m);
       assert.match(en.system, /Only use these names: never guess others, and never identify anyone from their face\./);
+    });
+
+    it("\"moi\" only when the owner is in the People list; otherwise they are behind the camera", async () => {
+      const ask = async (names, extra = {}) => {
+        await genOne("P1/L0/001", { tones: ["obvious"], perPhotoPeople: { "P1/L0/001": names }, ...extra });
+        return mock.calls.at(-1);
+      };
+      const FIRST_PERSON = /à la première personne \(je, on, moi\)/;
+      const BEHIND = /N'écris jamais comme si le propriétaire était sur l'image.* Si tu as besoin de « je », c'est la personne derrière l'appareil/;
+
+      // In the photo, whatever the case of the name
+      for (const me of ["Remy", "remy"]) {
+        const { text, system } = await ask([me, "Julie"]);
+        assert.ok(text.includes(`Personnes sur la photo : ${me} (c'est le propriétaire : « moi »), Julie (« ma sœur » pour le propriétaire)`));
+        assert.ok(system.includes(`Le propriétaire est sur la photo : ${me}. « Je » et « moi » désignent uniquement cette personne`));
+        assert.match(system, FIRST_PERSON);
+        assert.doesNotMatch(system, BEHIND);
+      }
+
+      // Only someone else
+      const other = await ask(["Mélanie"]);
+      assert.match(other.text, /^Personnes sur la photo : Mélanie$/m);
+      assert.match(other.system, /Le propriétaire n'est pas sur la photo : les personnes présentes sont celles indiquées/);
+      assert.match(other.system, BEHIND);
+      assert.doesNotMatch(other.system, FIRST_PERSON);
+      assert.doesNotMatch(other.system, /Moi, avec|Préfère « on »/, "no model sentence putting the owner in the photo");
+      const sister = await ask(["Julie"]);
+      assert.match(sister.text, /^Personnes sur la photo : Julie \(« ma sœur » pour le propriétaire\)$/m);
+      assert.match(sister.system, BEHIND);
+
+      // Nobody listed
+      const nobody = await ask([]);
+      assert.doesNotMatch(nobody.text, /Personnes sur la photo/);
+      assert.match(nobody.system, /si on y voit quelqu'un, ne suppose pas que c'est le propriétaire/);
+      assert.match(nobody.system, BEHIND);
+      assert.doesNotMatch(nobody.system, /Moi, avec|Le propriétaire n'est pas sur la photo/);
+
+      // English
+      const me = await ask(["Remy"], { lang: "en" });
+      assert.match(me.text, /^People in the photo : Remy \(the owner: "me"\)$/m);
+      assert.match(me.system, /in the first person \(I, we, me\)[^]*The owner is in the photo: Remy\./);
+      const en = await ask(["Mélanie"], { lang: "en" });
+      assert.match(en.system, /The owner is not in the photo.*Never write as if the owner were in the picture.*the person behind the camera/);
+      assert.doesNotMatch(en.system, /first person|Me, in sunglasses/);
+      assert.match((await ask([], { lang: "en" })).system, /if someone can be seen, don't assume it is the owner/);
+    });
+
+    it("nobody is \"moi\" when the profile doesn't say who the owner is", async () => {
+      const { profile } = await getJson("/api/profile");
+      await putProfile({ ...profile, me: "" });
+      try {
+        await genOne("P1/L0/001", { perPhotoPeople: { "P1/L0/001": ["Remy"] } });
+        const { text, system } = mock.calls.at(-1);
+        assert.match(text, /^Personnes sur la photo : Remy$/m);
+        assert.match(system, /Le propriétaire n'est pas sur la photo/);
+      } finally {
+        await putProfile(profile);
+      }
     });
 
     it("uses the names edited by the owner instead of Photos', and none when all are removed", async () => {

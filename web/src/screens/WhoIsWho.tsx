@@ -98,7 +98,7 @@ export function WhoIsWho({ profile, people, onSave }: Props) {
         </button>
       </div>
       <span className="muted small">
-        Claude writes “moi” or the relation instead of the name when it fits. Names never come from faces: only from Photos and from you.
+        Claude writes “moi” only when your name is in the photo's People list, and the relation instead of the name when it fits. Names never come from faces: only from Photos and from you.
       </span>
     </details>
   );

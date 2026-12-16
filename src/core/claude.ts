@@ -13,7 +13,7 @@ const TONE_TEXT: Record<Lang, Record<Tone, string>> = {
     poetic: "poétique (une image, un rythme, des mots choisis, sans grandiloquence)",
     obvious:
       "évidence (énoncer l'évidence avec un sérieux total, à plat et au pied de la lettre : l'humour vient de dire ce que tout le monde voit déjà ; " +
-      "par exemple « Un gâteau. Sur une table. Pour moi. », ou « Moi, avec des lunettes fumées, devant la Bonne Mère à Marseille. » quand le contexte dit Marseille ; " +
+      "par exemple « Un gâteau. Sur une table. Pour moi. », ou {example} quand le contexte dit Marseille ; " +
       "n'en reprends ni les mots ni les lieux)",
   },
   en: {
@@ -24,7 +24,7 @@ const TONE_TEXT: Record<Lang, Record<Tone, string>> = {
     poetic: "poetic (an image, a rhythm, chosen words, never grandiose)",
     obvious:
       "obvious (state the obvious with total seriousness, flat and literal: the humour comes from saying what everyone can already see; " +
-      'e.g. "A cake. On a table. For me." or "Me, in sunglasses, in front of Notre-Dame de la Garde in Marseille." when the context says Marseille; ' +
+      'e.g. "A cake. On a table. For me." or {example} when the context says Marseille; ' +
       "don't reuse those words or places)",
   },
 };
@@ -34,8 +34,21 @@ function usedTones(tones: Tone[]): Tone[] {
   return list.length > 0 ? list : DEFAULT_TONES;
 }
 
-function toneLine(lang: Lang, used: Tone[]): string {
-  const text = TONE_TEXT[lang];
+/** Second example of the "obvious" tone: about the owner only when they are in the photo, as Claude tends to copy it. */
+const OBVIOUS_EXAMPLE: Record<Lang, { owner: string; other: string }> = {
+  fr: {
+    owner: "« Moi, avec des lunettes fumées, devant la Bonne Mère à Marseille. »",
+    other: "« Une église. En haut d'une colline. À Marseille. »",
+  },
+  en: {
+    owner: '"Me, in sunglasses, in front of Notre-Dame de la Garde in Marseille."',
+    other: '"A church. On top of a hill. In Marseille."',
+  },
+};
+
+function toneLine(lang: Lang, used: Tone[], ownerInPhoto: boolean): string {
+  const example = OBVIOUS_EXAMPLE[lang][ownerInPhoto ? "owner" : "other"];
+  const text = { ...TONE_TEXT[lang], obvious: TONE_TEXT[lang].obvious.replace("{example}", example) };
   const others = used.filter((t) => t !== "obvious").map((t) => text[t]);
   if (used.includes("obvious") && others.length > 0) {
     // Obvious sets the structure; the other tones only add a hint
@@ -136,9 +149,34 @@ function placeRule(lang: Lang): string {
 function peopleRule(lang: Lang): string {
   return lang === "en"
     ? "The people in the photo are listed in the message, from Photos and from the owner. Only use these names: never guess others, " +
-        'and never identify anyone from their face. When a person has a relation to the owner, use it when it fits ("me", "my sister"), in the language of the caption.'
+        'and never identify anyone from their face. When a person has a relation to the owner, use it rather than the name when it fits ("my sister"), in the language of the caption.'
     : "Les personnes présentes sont indiquées dans le message, d'après Photos et le propriétaire. N'utilise que ces prénoms : n'en devine jamais d'autres, " +
-        "et n'identifie jamais quelqu'un d'après son visage. Quand une personne a un lien avec le propriétaire, utilise-le si c'est naturel (« moi », « ma sœur »), dans la langue de la légende.";
+        "et n'identifie jamais quelqu'un d'après son visage. Quand une personne a un lien avec le propriétaire, utilise-le plutôt que le prénom si c'est naturel (« ma sœur »), dans la langue de la légende.";
+}
+
+/** Who "I" is: in the photo only if the owner is listed, otherwise behind the camera. After the examples, whose "me" must not win. */
+function ownerRule(lang: Lang, people: PersonInPhoto[], withExamples: boolean): string {
+  const owner = people.find((p) => p.me);
+  if (lang === "en") {
+    if (owner) return `The owner is in the photo: ${owner.name}. "I" and "me" mean this person only; call the others by their name or their relation.`;
+    const anyway = withExamples ? ", even if the rewritten captions above do otherwise" : "";
+    return (
+      (people.length > 0
+        ? "The owner is not in the photo: the people in it are the ones listed, so the caption is about them, by name or relation. "
+        : "Nobody is listed as being in the photo: if someone can be seen, don't assume it is the owner, and don't give them a name on your own. ") +
+      `Never write as if the owner were in the picture${anyway}: what can be seen of a person (clothes, pose, what they hold or do) is never about "I", "me" or "we". ` +
+      'If you need "I", it is the person behind the camera, looking at the scene.'
+    );
+  }
+  if (owner) return `Le propriétaire est sur la photo : ${owner.name}. « Je » et « moi » désignent uniquement cette personne ; appelle les autres par leur prénom ou leur lien.`;
+  const anyway = withExamples ? ", même si les légendes réécrites ci-dessus font autrement" : "";
+  return (
+    (people.length > 0
+      ? "Le propriétaire n'est pas sur la photo : les personnes présentes sont celles indiquées, la légende parle donc d'elles, par leur prénom ou leur lien. "
+      : "Personne n'est indiqué comme présent sur la photo : si on y voit quelqu'un, ne suppose pas que c'est le propriétaire, et ne lui donne pas de prénom de toi-même. ") +
+    `N'écris jamais comme si le propriétaire était sur l'image${anyway} : ce qu'on voit d'une personne (vêtements, pose, ce qu'elle tient ou fait) ne concerne jamais « je », « moi » ou « on ». ` +
+    "Si tu as besoin de « je », c'est la personne derrière l'appareil, qui regarde la scène."
+  );
 }
 
 export function systemPrompt(
@@ -146,14 +184,15 @@ export function systemPrompt(
   style: Style,
   tones: Tone[] = DEFAULT_TONES,
   examples: VoiceExample[] = [],
-  withPeople = false,
+  people: PersonInPhoto[] = [],
   withPlace = false,
   emoji = false,
   withDetails = false,
   withPlaceName = false,
 ): string {
   const voice = examplesSection(lang, examples);
-  const people = [withPeople ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
+  const ownerInPhoto = people.some((p) => p.me);
+  const given = [people.length > 0 ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
   const used = usedTones(tones);
   const obvious = used.includes("obvious");
   const short = effectiveStyle(style, used) === "short";
@@ -165,15 +204,16 @@ export function systemPrompt(
             "No detailed inventory: two or three obvious facts are enough."
           : "Don't describe the picture or list what's in it: react to the moment, to what it says or how it feels. " +
             'For example, for chocolate on a table, not "Chocolate on a table" but something like "Mmm, chocolate for me" (don\'t reuse that wording).'),
-      `Write in English, in the first person (I, we, me), in a ${obvious ? "flat, literal, mock-solemn" : "spontaneous, warm, human"} tone.`,
-      toneLine(lang, used),
+      `Write in English, ${ownerInPhoto ? "in the first person (I, we, me)" : "from the owner's point of view"}, in a ${obvious ? "flat, literal, mock-solemn" : "spontaneous, warm, human"} tone.`,
+      toneLine(lang, used, ownerInPhoto),
       `Length: ${obvious ? "a single short line, about 15 words at most" : short ? "one short, punchy line, about 15 words at most" : "2 to 3 sentences"}.`,
       "If context is given (who, where, why), start from it.",
       "No hashtags, no quotation marks.",
       "Never invent a name or a place: only use those given in the context, or text clearly legible in the photo. " +
         "Never use GPS coordinates to name a place. Humour stays kind: never make fun of the people in the photo.",
-      people,
+      given,
       voice,
+      ownerRule(lang, people, examples.length > 0),
       emojiRule(lang, emoji, examples.length > 0),
       withDetails ? detailsRule(lang, withPlaceName) : "Reply with the caption only.",
     ]
@@ -187,16 +227,17 @@ export function systemPrompt(
           "Pas d'inventaire détaillé : deux ou trois évidences suffisent."
         : "Ne décris pas l'image et n'énumère pas ce qu'on y voit : réagis au moment, à ce qu'il raconte ou à ce qu'il fait ressentir. " +
           "Par exemple, pour du chocolat sur une table, pas « Du chocolat sur une table » mais plutôt « Hum, du chocolat pour moi » (n'en reprends pas la formule)."),
-    `Écris en français, à la première personne (je, on, moi), sur un ton ${obvious ? "à plat, littéral, faussement solennel" : "spontané, chaleureux et humain"}. ` +
-      "Préfère « on » ou des tournures neutres plutôt que d'accorder au masculin ou au féminin.",
-    toneLine(lang, used),
+    `Écris en français, ${ownerInPhoto ? "à la première personne (je, on, moi)" : "du point de vue du propriétaire"}, sur un ton ${obvious ? "à plat, littéral, faussement solennel" : "spontané, chaleureux et humain"}. ` +
+      `Préfère ${ownerInPhoto ? "« on » ou " : ""}des tournures neutres plutôt que d'accorder au masculin ou au féminin.`,
+    toneLine(lang, used, ownerInPhoto),
     `Longueur : ${obvious ? "une seule ligne courte, une quinzaine de mots maximum" : short ? "une seule phrase courte et percutante, une quinzaine de mots maximum" : "2 à 3 phrases"}.`,
     "Si un contexte est fourni (qui, où, pourquoi), pars de lui en priorité.",
     "Pas de hashtags, pas de guillemets.",
     "N'invente jamais de prénom ni de lieu : n'utilise que ceux du contexte, ou un texte clairement lisible sur la photo. " +
       "Les coordonnées GPS ne servent jamais à nommer un lieu. L'humour reste bienveillant : ne te moque jamais des personnes présentes sur la photo.",
-    people,
+    given,
     voice,
+    ownerRule(lang, people, examples.length > 0),
     emojiRule(lang, emoji, examples.length > 0),
     withDetails ? detailsRule(lang, withPlaceName) : "Réponds uniquement avec la légende.",
   ]
@@ -514,7 +555,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
       input.style,
       input.tones,
       input.examples,
-      Boolean(input.people?.length),
+      input.people,
       Boolean(input.place?.name),
       emoji,
       input.withDetails,

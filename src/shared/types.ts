@@ -111,7 +111,7 @@ export type Relation = { name: string; label: string };
 export type Profile = {
   /** Read person names and places from the Photos library database (needs Full Disk Access). Off by default. */
   readPhotosPeople: boolean;
-  /** The owner's name in Photos ("Remy"): written as "moi" / "me". */
+  /** The owner's name in Photos ("Remy"): written as "moi" / "me", only in photos where this name is listed. */
   me: string;
   relations: Relation[];
 };
