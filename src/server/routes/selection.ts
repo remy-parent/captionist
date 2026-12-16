@@ -16,7 +16,7 @@ const photosResponse = (): PhotosResponse => ({ photos: dtos(), people: peopleIn
 
 selectionRoutes.get("/photos", (c) => c.json(photosResponse()));
 
-// Who's who. Turning on "read names from Photos" takes effect at the next selection load.
+// Who's who. Turning on "read names and places from Photos" takes effect at the next selection load.
 selectionRoutes.get("/profile", (c) => c.json<{ profile: Profile }>({ profile: getProfile() }));
 selectionRoutes.put("/profile", async (c) => c.json<{ profile: Profile }>({ profile: await saveProfile(await c.req.json()) }));
 

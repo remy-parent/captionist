@@ -9,7 +9,7 @@ type Props = {
 
 /**
  * Who's who: the owner's name in Photos ("Remy" is written "moi"), relations ("Julie" = "ma sœur"),
- * and the opt-in to read names from the Photos library. Saved with an explicit button.
+ * and the opt-in to read names and places from the Photos library. Saved with an explicit button.
  */
 export function WhoIsWho({ profile, people, onSave }: Props) {
   const [form, setForm] = useState<Profile>(profile);
@@ -31,11 +31,12 @@ export function WhoIsWho({ profile, people, onSave }: Props) {
           checked={form.readPhotosPeople}
           onChange={(e) => setForm({ ...form, readPhotosPeople: e.target.checked })}
         />
-        Read names from Photos People (needs Full Disk Access)
+        Read names and places from Photos (needs Full Disk Access)
       </label>
       {people.source === "error" ? <p className="hint">{people.message}</p> : null}
+      {people.source === "photos" && people.placesMessage ? <p className="hint">{people.placesMessage}</p> : null}
       {profile.readPhotosPeople && people.source === "off" ? (
-        <p className="muted small">Reload the selection to read names from Photos.</p>
+        <p className="muted small">Reload the selection to read names and places from Photos.</p>
       ) : null}
 
       <div className="relations">

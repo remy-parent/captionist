@@ -3,7 +3,7 @@
 import type { Details } from "../core/claude.js";
 import { mapsUrl, recipeUrl } from "../shared/lines.js";
 import type { InfoLine, Lang } from "../shared/types.js";
-import type { Place } from "./places.js";
+import type { FoundPlace } from "./places.js";
 import { wikipediaUrl } from "./wikipedia.js";
 
 const MAX_EXTRAS = 2;
@@ -19,21 +19,28 @@ export type LinesContext = {
   ownerLine?: InfoLine;
   /** Place typed by the owner, when there is no such line. */
   ownerPlace?: string;
-  /** Found from GPS. */
-  found?: Place | null;
+  /** From Photos or GPS. */
+  found?: FoundPlace | null;
 };
+
+/** A street by its name, for when the photo's own street isn't known. */
+const STREET = /^(?:rue|avenue|av\.|boulevard|bd|chemin|impasse|all[ée]e|via|calle)\s|\s(?:street|st\.?|road|avenue|lane|boulevard)$/i;
 
 function placeLine(d: Details, ctx: LinesContext, wiki: string | null): InfoLine | null {
   if (ctx.ownerLine) return ctx.ownerLine;
   const line = (text: string, query: string, on: boolean): InfoLine => ({ kind: "place", emoji: "📍", text, url: mapsUrl(query), on });
   if (ctx.ownerPlace) return line(ctx.ownerPlace, ctx.ownerPlace, true);
   // A street is only named when it is famous (Claude says so and it has a Wikipedia page), and never checked by itself
-  const street = Boolean(ctx.found?.road && sameWords(d.landmarkName, ctx.found.road));
+  const street = STREET.test(d.landmarkName) || Boolean(ctx.found?.road && sameWords(d.landmarkName, ctx.found.road));
   if (d.landmarkName && (!street || wiki)) {
     return line(d.landmarkName, [d.landmarkName, d.landmarkCity].filter(Boolean).join(", "), !street);
   }
   // Unchecked: the nearest place may be someone's home, and the caption may be shared
-  if (ctx.found?.spot) return line(ctx.found.spot, ctx.found.spot, false);
+  if (ctx.found?.spot) {
+    // Photos' names aren't always in the caption's language: Claude gives the well-known one, if any
+    const name = (ctx.found.source === "photos" && d.placeName) || ctx.found.spot;
+    return line(name, name, false);
+  }
   return null;
 }
 

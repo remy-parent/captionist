@@ -12,6 +12,7 @@ import { after, before, describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { tsImport } from "tsx/esm/api";
+import { photosPlace } from "./photos-place.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -46,6 +47,7 @@ function startFakeNominatim() {
     38.7223: { name: "", address: { suburb: "Baixa", city: "Lisboa", country: "Portugal" } },
     43.5513: { category: "highway", name: "Boulevard de la Croisette", address: { road: "Boulevard de la Croisette", quarter: "La Croisette", suburb: "La Lepre", city: "Cannes", country: "France" } },
     43.6954: { category: "tourism", name: "Cascade du château", address: { road: "Rue Cachée", quarter: "Vieux Nice", suburb: "Carabacel", city: "Nice", country: "France" } },
+    48.858: { category: "tourism", name: "Tour Saint-Jacques", address: { quarter: "Quartier Saint-Merri", city: "Paris", country: "France" } },
     45.1885: { name: "Bastille", address: { city: "Grenoble", country: "France" } },
   };
   const server = http.createServer((req, res) => {
@@ -55,7 +57,7 @@ function startFakeNominatim() {
       res.writeHead(503).end();
       return;
     }
-    const body = places[Number(url.searchParams.get("lat")).toFixed(4)] ?? { error: "Unable to geocode" };
+    const body = places[Number(Number(url.searchParams.get("lat")).toFixed(4))] ?? { error: "Unable to geocode" };
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   });
   return new Promise((resolve) =>
@@ -98,6 +100,21 @@ function startFakeWikipedia() {
 const photosDb = () => path.join(library, "database", "Photos.sqlite");
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
+// Places as Photos stores them: [data, still valid]
+const PALACE = { poi: "Palace of the Popes", area: "Centre", street: "1 Place du Palais", city: "Avignon" };
+const PHOTOS_PLACES = {
+  A1: [photosPlace(PALACE), 1],
+  A2: [photosPlace({ district: "Vieux Nice", area: "Carabacel", street: "28 Rue Cachée", city: "Nice" }), 1],
+  A3: [photosPlace({ street: "5 Chemin Secret", city: "Gordes" }), 1],
+  A4: [photosPlace({ poi: "Résidence Bleue", district: "Mon Quartier", street: "9 Rue Privée", city: "Lyon", home: true }), 1],
+  A5: [null, 0], // not worked out by Photos yet
+  A6: [photosPlace(PALACE), 0], // the photo was moved since
+  A7: [Buffer.from("bplist00 damaged data that is long enough to have a trailer"), 1],
+  A8: [photosPlace({ poi: "12 Rue Cachée", area: "La Croix-Rousse", street: "12 Rue Cachée", city: "Lyon" }), 1],
+  A10: [photosPlace({ poi: "3 Rue Voisine", street: "1 Rue Cachée", city: "Lyon" }), 1],
+  A9: [photosPlace({ country: "Atlantic Ocean" }), 1],
+};
+
 // A tiny Photos.sqlite with the tables Captionist reads (same names as Photos' own schema).
 // P1: Remy, Julie and one unnamed face. P2: Léo (full name only). P3: no faces.
 function makeFakePhotosLibrary(dir) {
@@ -107,10 +124,17 @@ function makeFakePhotosLibrary(dir) {
     CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT);
     CREATE TABLE ZPERSON (Z_PK INTEGER PRIMARY KEY, ZDISPLAYNAME TEXT, ZFULLNAME TEXT);
     CREATE TABLE ZDETECTEDFACE (Z_PK INTEGER PRIMARY KEY, ZASSETFORFACE INTEGER, ZPERSONFORFACE INTEGER);
+    CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZASSET INTEGER, ZREVERSELOCATIONDATA BLOB, ZREVERSELOCATIONDATAISVALID INTEGER);
     INSERT INTO ZASSET VALUES (1, 'P1'), (2, 'P2'), (3, 'P3'), (4, 'OTHER');
     INSERT INTO ZPERSON VALUES (1, 'Remy', 'Remy Parent'), (2, 'Julie', NULL), (3, '', 'Léo'), (4, NULL, NULL), (5, 'Hors sélection', NULL);
     INSERT INTO ZDETECTEDFACE VALUES (1, 1, 1), (2, 1, 2), (3, 1, 4), (4, 2, 3), (5, 4, 5), (6, 1, NULL);
   `);
+  const asset = db.prepare("INSERT INTO ZASSET VALUES (?, ?)");
+  const extra = db.prepare("INSERT INTO ZADDITIONALASSETATTRIBUTES (ZASSET, ZREVERSELOCATIONDATA, ZREVERSELOCATIONDATAISVALID) VALUES (?, ?, ?)");
+  Object.entries(PHOTOS_PLACES).forEach(([uuid, [data, valid]], i) => {
+    asset.run(100 + i, uuid);
+    extra.run(100 + i, data, valid);
+  });
   db.close();
 }
 
@@ -780,6 +804,141 @@ describe("draft → review → commit workflow", () => {
         fs.rmSync(db);
         fs.renameSync(`${db}.away`, db);
       }
+    });
+  });
+
+  describe("place from Photos (Apple)", () => {
+    const MAPS = "https://www.google.com/maps/search/?api=1&query=";
+    const id = (uuid) => `${uuid}/L0/001`;
+    const turnOn = async (readPhotosPeople) => fetch(base + "/api/profile", { ...post({ readPhotosPeople, me: "", relations: [] }), method: "PUT" });
+    // Every photo is in Paris for OpenStreetMap: shows which of the two was used
+    const load = async (location = { lat: 48.858, lon: 2.349 }) => {
+      fs.writeFileSync(
+        path.join(tmp, "selection.json"),
+        JSON.stringify(Object.keys(PHOTOS_PLACES).map((uuid) => ({ id: id(uuid), filename: `${uuid}.HEIC`, description: null, date: null, location }))),
+      );
+      return postJson("/api/selection", {});
+    };
+    const gen = async (uuid, fields = {}, extra = {}) => {
+      mock.queue.push(reply(JSON.stringify({ caption: "Une légende", ...fields })));
+      const before = geo.requests.length;
+      const events = await generate({ ids: [id(uuid)], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
+      const { draft } = events[0];
+      const place = draft.lines.find((l) => l.kind === "place");
+      return { place, draft, asked: geo.requests.length - before, call: mock.calls.at(-1) };
+    };
+
+    before(async () => {
+      await turnOn(true);
+      await load();
+    });
+    after(async () => {
+      fs.rmSync(path.join(tmp, "selection.json"), { force: true });
+      await turnOn(true);
+    });
+
+    it("uses the named place and city, unchecked, and doesn't ask OpenStreetMap", async () => {
+      const before = sha(photosDb());
+      const { place, asked, call } = await gen("A1");
+      assert.deepEqual([place.text, place.url, place.on], ["Palace of the Popes, Avignon", `${MAPS}Palace%20of%20the%20Popes%2C%20Avignon`, false]);
+      assert.equal(asked, 0);
+      assert.match(call.text, /^Lieu d'après Photos \(le nom peut être dans une autre langue\) : Palace of the Popes, Avignon, France$/m);
+      assert.equal(sha(photosDb()), before, "the library database is not modified");
+    });
+
+    it("shows the well-known name Claude gives in the caption's language", async () => {
+      const { place, call } = await gen("A1", { place_name: "Palais des papes, Avignon" });
+      assert.deepEqual([place.text, place.url, place.on], ["Palais des papes, Avignon", `${MAPS}Palais%20des%20papes%2C%20Avignon`, false]);
+      assert.ok(call.format.schema.required.includes("place_name"));
+      assert.match(call.system, /Toujours le même lieu, jamais un autre\. S'il n'a pas de nom français bien connu, laisse vide\./);
+      const en = await gen("A1", { place_name: "" }, { lang: "en" });
+      assert.equal(en.place.text, "Palace of the Popes, Avignon");
+      assert.match(en.call.system, /If it has no well-known English name, leave it empty\./);
+      assert.equal((await gen("A1", { place_name: "Voir https://example.com" })).place.text, "Palace of the Popes, Avignon", "links are refused");
+    });
+
+    it("a landmark recognized by Claude comes first, checked", async () => {
+      const { place } = await gen("A1", { landmark_name: "Palais des papes", landmark_city: "Avignon", place_name: "Autre, Avignon" });
+      assert.deepEqual([place.text, place.on], ["Palais des papes", true]);
+    });
+
+    it("neighbourhood, then city; at home the city only; never a street or a number", async () => {
+      const expected = { A2: "Vieux Nice, Nice", A3: "Gordes", A4: "Lyon", A8: "La Croix-Rousse, Lyon", A10: "Lyon" };
+      for (const [uuid, text] of Object.entries(expected)) {
+        const { place, draft, asked, call } = await gen(uuid);
+        assert.equal(place.text, text);
+        assert.equal(asked, 0);
+        const sent = call.text + JSON.stringify(draft);
+        assert.ok(!/Cachée|Voisine|Secret|Privée|\b(?:28|12) /.test(sent), `no address for ${uuid}`);
+        assert.ok(!/Résidence|Mon Quartier/.test(sent), "nothing about the home but its city");
+      }
+      const list = JSON.stringify((await getJson("/api/photos")).photos.map(({ draft, ...p }) => p));
+      assert.ok(!/Popes|Cachée|Privée/.test(list), "places are not sent to the page with the photos");
+    });
+
+    it("an ordinary street named by Claude is not used", async () => {
+      assert.equal((await gen("A3", { landmark_name: "Chemin Secret", landmark_city: "Gordes" })).place.text, "Gordes");
+    });
+
+    it("asks OpenStreetMap when Photos has no place, an outdated one, damaged data, or only a country", async () => {
+      for (const uuid of ["A5", "A6", "A7", "A9"]) {
+        const { place, call } = await gen(uuid);
+        assert.equal(place.text, "Tour Saint-Jacques, Paris", uuid);
+        assert.match(call.text, /^Lieu d'après le GPS/m);
+        assert.ok(!call.format.schema.required.includes("place_name"));
+      }
+      assert.equal(geo.requests.filter((r) => r.params.lat === "48.858000").length, 1, "once: then from the cache");
+    });
+
+    it("no place when metadata is off or the photo has no position", async () => {
+      const off = await gen("A1", {}, { includeMeta: false });
+      assert.equal(off.place, undefined);
+      assert.ok(!off.call.text.includes("Avignon"));
+      await load(null);
+      assert.equal((await gen("A1")).place, undefined);
+      await load();
+    });
+
+    it("↻ also tells Claude the place from Photos", async () => {
+      await gen("A1", { fun_fact: "Un fait." });
+      const before = geo.requests.length;
+      mock.queue.push(reply(JSON.stringify({ fun_fact: "Un autre fait." })));
+      await postJson("/api/line", { id: id("A1"), index: 1, includeMeta: true, globalContext: "" });
+      assert.match(mock.calls.at(-1).text, /^Lieu d'après Photos .* : Palace of the Popes, Avignon, France$/m);
+      assert.equal(geo.requests.length, before);
+    });
+
+    it("reads nothing when the option is off", async () => {
+      await turnOn(false);
+      await load();
+      const { place, call } = await gen("A1");
+      assert.equal(place.text, "Tour Saint-Jacques, Paris");
+      assert.ok(!call.text.includes("Popes"));
+      await turnOn(true);
+    });
+
+    it("says so when the format isn't recognized, keeps the names, and uses OpenStreetMap", async () => {
+      const db = photosDb();
+      const changes = {
+        "column missing": "ALTER TABLE ZADDITIONALASSETATTRIBUTES RENAME COLUMN ZREVERSELOCATIONDATA TO ZOTHER",
+        "every entry unreadable": "UPDATE ZADDITIONALASSETATTRIBUTES SET ZREVERSELOCATIONDATA = x'00', ZREVERSELOCATIONDATAISVALID = 1",
+      };
+      for (const [name, sql] of Object.entries(changes)) {
+        fs.copyFileSync(db, `${db}.away`);
+        const odd = new DatabaseSync(db);
+        odd.exec(sql);
+        odd.close();
+        try {
+          const body = await load();
+          assert.equal(body.people.source, "photos", name);
+          assert.match(body.people.placesMessage, /places can't be read from it\. OpenStreetMap is used instead/, name);
+          assert.equal((await gen("A1")).place.text, "Tour Saint-Jacques, Paris", name);
+        } finally {
+          fs.rmSync(db);
+          fs.renameSync(`${db}.away`, db);
+        }
+      }
+      assert.equal((await load()).people.placesMessage, undefined);
     });
   });
 

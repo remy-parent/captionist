@@ -6,7 +6,7 @@ import { replaceLine } from "../../shared/lines.js";
 import type { InfoLine, RefreshLineRequest } from "../../shared/types.js";
 import { MODEL } from "../config.js";
 import { buildLines, lineValue, sameWords } from "../lines.js";
-import { placeFor } from "../places.js";
+import { findPlace } from "../places.js";
 import { currentSession } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
 
@@ -28,7 +28,7 @@ lineRoutes.post("/line", async (c) => {
   if (!process.env.ANTHROPIC_API_KEY) return c.json({ error: "ANTHROPIC_API_KEY is missing: set it before starting the server." }, 400);
 
   const lang = draft.lang ?? "fr";
-  const found = req.includeMeta && photo.location ? await placeFor(photo.location.lat, photo.location.lon, lang) : null;
+  const found = req.includeMeta ? await findPlace(photo, lang) : null;
   const tried = [...(line.tried ?? []), lineValue(line)].filter(Boolean);
   const avoid = [...tried];
   const same = line.kind === "place" ? samePlace : sameWords;
@@ -48,7 +48,7 @@ lineRoutes.post("/line", async (c) => {
         draft.placeSource === "owner" && draft.place
           ? { name: draft.place, source: "owner" }
           : found
-            ? { name: found.name, road: found.road, source: "gps" }
+            ? { name: found.name, road: found.road, source: found.source }
             : null,
       location: req.includeMeta ? photo.location : null,
       avoid,

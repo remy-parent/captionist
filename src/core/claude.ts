@@ -85,7 +85,7 @@ function emojiRule(lang: Lang, on: boolean, withExamples: boolean): string {
 }
 
 /** How to fill the fields next to the caption. Links are built by the app: Claude only gives names. */
-function detailsRule(lang: Lang): string {
+function detailsRule(lang: Lang, withPlaceName: boolean): string {
   return lang === "en"
     ? [
         "The caption field holds the caption only. The other fields become optional lines under it: fill one in only when you are sure, " +
@@ -97,6 +97,12 @@ function detailsRule(lang: Lang): string {
           "otherwise the main subject's, if it deserves one. Never a person in the photo.",
         "- food_name: the dish clearly visible in the photo, in English, if it is something people cook.",
         "- extras: at most 2 other really useful lines, each with one emoji and a short text, on a subject not covered above. Most often, none.",
+        ...(withPlaceName
+          ? [
+              '- place_name: the place from Photos, as "name, city", under its well-known English name ("Palais des Papes, Avignon" → "Palace of the Popes, Avignon"). ' +
+                "Always the same place, never another one. If it has no well-known English name, leave it empty.",
+            ]
+          : []),
       ].join("\n")
     : [
         "Le champ caption contient uniquement la légende. Les autres champs deviennent des lignes facultatives en dessous : ne remplis un champ que si tu es sûr de toi, " +
@@ -108,6 +114,12 @@ function detailsRule(lang: Lang): string {
           "sinon celui du sujet principal, s'il le mérite. Jamais une personne présente sur la photo.",
         "- food_name : le plat clairement visible sur la photo, en français, si c'est quelque chose qui se cuisine.",
         "- extras : au maximum 2 autres lignes vraiment utiles, chacune avec un emoji et un texte court, sur un sujet pas encore couvert. Le plus souvent, aucune.",
+        ...(withPlaceName
+          ? [
+              "- place_name : le lieu d'après Photos, sous la forme « nom, ville », avec son nom français bien connu (« Palace of the Popes, Avignon » → « Palais des papes, Avignon »). " +
+                "Toujours le même lieu, jamais un autre. S'il n'a pas de nom français bien connu, laisse vide.",
+            ]
+          : []),
       ].join("\n");
 }
 
@@ -138,6 +150,7 @@ export function systemPrompt(
   withPlace = false,
   emoji = false,
   withDetails = false,
+  withPlaceName = false,
 ): string {
   const voice = examplesSection(lang, examples);
   const people = [withPeople ? peopleRule(lang) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
@@ -162,7 +175,7 @@ export function systemPrompt(
       people,
       voice,
       emojiRule(lang, emoji, examples.length > 0),
-      withDetails ? detailsRule(lang) : "Reply with the caption only.",
+      withDetails ? detailsRule(lang, withPlaceName) : "Reply with the caption only.",
     ]
       .filter(Boolean)
       .join("\n");
@@ -185,7 +198,7 @@ export function systemPrompt(
     people,
     voice,
     emojiRule(lang, emoji, examples.length > 0),
-    withDetails ? detailsRule(lang) : "Réponds uniquement avec la légende.",
+    withDetails ? detailsRule(lang, withPlaceName) : "Réponds uniquement avec la légende.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -209,7 +222,7 @@ export type DescribeInput = {
   /** People in the photo (from Photos, edited by the owner), with their relation to the owner. */
   people?: PersonInPhoto[];
   /** Place name: found from GPS (approximate), or given by the owner. */
-  place?: { name: string; road?: string; source: "gps" | "owner" } | null;
+  place?: { name: string; road?: string; source: "photos" | "gps" | "owner" } | null;
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
@@ -228,6 +241,7 @@ const LABELS = {
     people: "Personnes sur la photo",
     placeGps: "Lieu d'après le GPS (approximatif : le point le plus proche sur la carte)",
     road: "Rue la plus proche (ne la nomme que si elle est très connue)",
+    placePhotos: "Lieu d'après Photos (le nom peut être dans une autre langue)",
     placeOwner: "Lieu indiqué par le propriétaire",
     me: "c'est le propriétaire : « moi »",
     relation: (r: string) => `« ${r} » pour le propriétaire`,
@@ -246,6 +260,7 @@ const LABELS = {
     people: "People in the photo",
     placeGps: "Place from GPS (approximate: the nearest point on the map)",
     road: "Nearest street (only name it if it is famous)",
+    placePhotos: "Place from Photos (the name may be in another language)",
     placeOwner: "Place given by the owner",
     me: 'the owner: "me"',
     relation: (r: string) => `the owner's "${r}"`,
@@ -274,7 +289,7 @@ function contextLines(input: ContextInput): string[] {
     );
     lines.push(`${L.people} : ${who.join(", ")}`);
   }
-  if (input.place?.name) lines.push(`${input.place.source === "owner" ? L.placeOwner : L.placeGps} : ${input.place.name}`);
+  if (input.place?.name) lines.push(`${{ owner: L.placeOwner, photos: L.placePhotos, gps: L.placeGps }[input.place.source]} : ${input.place.name}`);
   if (input.place?.road) lines.push(`${L.road} : ${input.place.road}`);
   if (input.date) {
     const date = new Date(input.date).toLocaleDateString(L.locale, { day: "numeric", month: "long", year: "numeric" });
@@ -344,10 +359,22 @@ const DETAILS_FORMAT = {
   },
 } as const;
 
+/** Same, plus the name of the place given by Photos, in the caption's language. */
+const PLACE_NAME_FORMAT = {
+  ...DETAILS_FORMAT,
+  schema: {
+    ...DETAILS_FORMAT.schema,
+    properties: { ...DETAILS_FORMAT.schema.properties, place_name: str("The place from Photos in the caption's language, or empty.") },
+    required: [...DETAILS_FORMAT.schema.required, "place_name"],
+  },
+} as const;
+
 /** The fields next to the caption, cleaned. "" = nothing. */
 export type Details = {
   landmarkName: string;
   landmarkCity: string;
+  /** The place given by Photos, under its well-known name in the caption's language. */
+  placeName: string;
   funFact: string;
   wikiTitle: string;
   wikiLang: Lang;
@@ -420,6 +447,7 @@ function cleanDetails(raw: Record<string, unknown>, lang: Lang): Details {
   return {
     landmarkName: field(raw.landmark_name, 100),
     landmarkCity: field(raw.landmark_city, 60),
+    placeName: field(raw.place_name, 160),
     funFact: field(raw.fun_fact, 240),
     wikiTitle: field(raw.wiki_title, 150),
     wikiLang: raw.wiki_lang === "fr" || raw.wiki_lang === "en" ? raw.wiki_lang : lang,
@@ -477,6 +505,7 @@ async function ask(client: Anthropic, model: string, system: string, format: obj
 
 export async function describeImage(client: Anthropic, model: string, input: DescribeInput): Promise<{ caption: string; details: Details }> {
   const emoji = input.emoji ?? false;
+  const withPlaceName = Boolean(input.withDetails && input.place?.source === "photos");
   let problem = "";
   // One retry when the caption isn't a single clean line, or lacks its emoji (the model's output varies between calls)
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -489,8 +518,9 @@ export async function describeImage(client: Anthropic, model: string, input: Des
       Boolean(input.place?.name),
       emoji,
       input.withDetails,
+      withPlaceName,
     );
-    const format = input.withDetails ? DETAILS_FORMAT : CAPTION_FORMAT;
+    const format = withPlaceName ? PLACE_NAME_FORMAT : input.withDetails ? DETAILS_FORMAT : CAPTION_FORMAT;
     const text = await ask(client, model, system, format, input.imageBase64, userText(input), "caption");
     const raw = parseObject(text);
     const caption = captionOf(raw, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)), emoji);

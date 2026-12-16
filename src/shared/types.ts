@@ -62,7 +62,7 @@ export type DraftDto = {
   people?: string[];
   /** Place the caption was written with, or the one typed in the 📍 line ("" = none). */
   place?: string;
-  /** "gps": found from the photo's coordinates (OpenStreetMap). "owner": typed by the user, kept over GPS. */
+  /** "gps": found from the photo's position (by Photos, or OpenStreetMap). "owner": typed by the user, kept over GPS. */
   placeSource?: "gps" | "owner";
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
@@ -105,7 +105,7 @@ export type Relation = { name: string; label: string };
 
 /** Who's who, stored locally in ~/.captionist/profile.json. */
 export type Profile = {
-  /** Read person names from the Photos library database (needs Full Disk Access). Off by default. */
+  /** Read person names and places from the Photos library database (needs Full Disk Access). Off by default. */
   readPhotosPeople: boolean;
   /** The owner's name in Photos ("Remy"): written as "moi" / "me". */
   me: string;
@@ -116,6 +116,8 @@ export type Profile = {
 export type PeopleInfo = {
   source: "off" | "photos" | "error";
   message?: string;
+  /** Why places couldn't be read from Photos (OpenStreetMap is used instead). */
+  placesMessage?: string;
   /** Every named person in the Photos library, for suggestions. */
   known: string[];
 };

@@ -10,7 +10,7 @@ import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
 import { examplesFor } from "../examples.js";
 import { buildLines } from "../lines.js";
-import { placeFor } from "../places.js";
+import { findPlace } from "../places.js";
 import { getProfile } from "../profile.js";
 import { currentSession } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
@@ -60,13 +60,13 @@ generateRoutes.post("/generate", async (c) => {
         const emoji = emojiFor(p.id);
         // Names edited by the user if sent, otherwise those Photos has
         const people = req.perPhotoPeople && p.id in req.perPhotoPeople ? normalizeNames(req.perPhotoPeople[p.id]) : p.people;
-        // The place: typed by the user in the 📍 line wins; else from GPS, only if metadata is on
+        // The place: typed by the user in the 📍 line wins; else Photos' or GPS, only if metadata is on
         const ownerPlace = existing?.placeSource === "owner" ? existing.place : undefined;
-        const found = !ownerPlace && req.includeMeta && p.location ? await placeFor(p.location.lat, p.location.lon, req.lang) : null;
+        const found = !ownerPlace && req.includeMeta ? await findPlace(p, req.lang) : null;
         const place = ownerPlace
           ? { name: ownerPlace, source: "owner" as const }
           : found
-            ? { name: found.name, road: found.road, source: "gps" as const }
+            ? { name: found.name, road: found.road, source: found.source }
             : null;
         const { caption, details } = await describeImage(client, MODEL, {
           imageBase64: (await readFile(p.fullPath as string)).toString("base64"),

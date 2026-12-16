@@ -1,47 +1,30 @@
-// Person names from the Photos library database. Photos' scripting dictionary has no
-// People data, so we read Photos.sqlite like osxphotos does: read-only and "immutable"
-// (no lock, no journal, nothing written), names only. Needs Full Disk Access for the app
-// that runs Captionist. The schema is undocumented and varies across macOS versions:
-// column names are detected, and an unknown schema is reported instead of guessed.
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
+// Person names from the Photos library database (Photos' scripting dictionary has no People data). Names only.
+// Column names are detected, and an unknown schema is reported instead of guessed.
+import type { DatabaseSync } from "node:sqlite";
+import { columnsOf, openPhotosDatabase, uuidOf } from "./photos-db.js";
 
 export type PeopleResult =
   | { ok: true; byUuid: Record<string, string[]>; known: string[] }
   | { ok: false; message: string };
 
-export function photosDatabasePath(): string {
-  const library = process.env.CAPTIONIST_PHOTOS_LIBRARY ?? join(homedir(), "Pictures", "Photos Library.photoslibrary");
-  return join(library, "database", "Photos.sqlite");
-}
-
-/** The UUID of a Photos id ("UUID/L0/001"), as stored in the database. */
-export const uuidOf = (photoId: string): string => photoId.split("/")[0] ?? photoId;
-
 const pick = (columns: string[], candidates: string[]) => candidates.find((c) => columns.includes(c));
 
-export function readPeople(photoIds: string[], dbPath = photosDatabasePath()): PeopleResult {
+export function readPeople(photoIds: string[], dbPath?: string): PeopleResult {
   let db: DatabaseSync;
   try {
-    const url = pathToFileURL(dbPath);
-    url.search = "?mode=ro&immutable=1";
-    db = new DatabaseSync(url, { readOnly: true });
+    db = openPhotosDatabase(dbPath);
   } catch {
     return {
       ok: false,
       message:
-        "Can't read the Photos library to get names. Give Full Disk Access to the app running Captionist (for example Terminal) " +
+        "Can't read the Photos library to get names and places. Give Full Disk Access to the app running Captionist (for example Terminal) " +
         "in System Settings › Privacy & Security › Full Disk Access, then restart it.",
     };
   }
   try {
-    const columnsOf = (table: string) =>
-      (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
-    const asset = columnsOf("ZASSET");
-    const person = columnsOf("ZPERSON");
-    const face = columnsOf("ZDETECTEDFACE");
+    const asset = columnsOf(db, "ZASSET");
+    const person = columnsOf(db, "ZPERSON");
+    const face = columnsOf(db, "ZDETECTEDFACE");
     const faceAsset = pick(face, ["ZASSETFORFACE", "ZASSET"]);
     const facePerson = pick(face, ["ZPERSONFORFACE", "ZPERSON"]);
     const nameCols = ["ZDISPLAYNAME", "ZFULLNAME"].filter((c) => person.includes(c));

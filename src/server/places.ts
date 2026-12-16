@@ -1,10 +1,12 @@
-// Place names from GPS coordinates (reverse geocoding) with OpenStreetMap Nominatim: free, no API key.
+// The place of a photo: the one Photos shows if it was read, otherwise the one OpenStreetMap Nominatim finds from
+// its GPS coordinates (free, no API key).
 // Its usage policy (https://operations.osmfoundation.org/policies/nominatim/) asks for at most one
 // request per second, an identifying User-Agent, caching, and the "© OpenStreetMap" attribution.
 // Results are cached in ~/.captionist/places.json by coordinates rounded to ~10 m. Errors are not
 // cached and never block a caption: the photo is simply captioned without a place.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { joinParts, type Place } from "../core/place.js";
 import type { Lang } from "../shared/types.js";
 import { DATA_DIR } from "./store.js";
 import { createThrottle } from "./throttle.js";
@@ -17,12 +19,6 @@ const TIMEOUT_MS = 5000;
 // No personal data by default; CAPTIONIST_GEOCODER_CONTACT adds a contact, as the policy recommends.
 const CONTACT = process.env.CAPTIONIST_GEOCODER_CONTACT?.trim();
 export const USER_AGENT = `Captionist/0.1${CONTACT ? ` (${CONTACT})` : ""}`;
-
-/**
- * `name`: the full place. `spot`: the nearest named place and the city, or the neighbourhood and the city; never a
- * street, which is in `road` (it may be where someone lives).
- */
-export type Place = { name: string; spot: string; road?: string };
 
 /** null = Nominatim found nothing there (cached too, so it isn't asked again). Entries without `spot` are older: asked again. */
 let cache: Record<string, Partial<Place> | string | null> | null = null;
@@ -46,16 +42,6 @@ type NominatimAddress = Partial<
   >
 >;
 
-/** Joins the parts that exist, without repeats. */
-function joinParts(parts: (string | undefined)[]): string {
-  const out: string[] = [];
-  for (const part of parts) {
-    const p = part?.replace(/\s+/g, " ").trim();
-    if (p && !out.some((o) => o.toLowerCase() === p.toLowerCase())) out.push(p);
-  }
-  return out.join(", ");
-}
-
 /** name "Place du Palais, Monaco-Ville, Monaco" (nearest named feature, area, city, country), spot "Place du Palais, Monaco". */
 export function formatPlace(result: { name?: string; category?: string; address?: NominatimAddress }): Place | null {
   const a = result.address ?? {};
@@ -69,7 +55,7 @@ export function formatPlace(result: { name?: string; category?: string; address?
 }
 
 /** The place for these coordinates, from the cache or Nominatim; null if none or on error. */
-export async function placeFor(lat: number, lon: number, lang: Lang): Promise<Place | null> {
+async function placeFor(lat: number, lon: number, lang: Lang): Promise<Place | null> {
   const store = await loadCache();
   const key = keyOf(lat, lon, lang);
   const known = store[key];
@@ -98,4 +84,17 @@ export async function placeFor(lat: number, lon: number, lang: Lang): Promise<Pl
   } catch {
     return null; // offline, slow or refused: caption without a place, and try again next time
   }
+}
+
+export type FoundPlace = Place & { source: "photos" | "gps" };
+
+/** The place Photos has for this photo; OpenStreetMap is only asked when there is none. */
+export async function findPlace(
+  photo: { place: Place | null; location: { lat: number; lon: number } | null },
+  lang: Lang,
+): Promise<FoundPlace | null> {
+  if (!photo.location) return null;
+  if (photo.place) return { ...photo.place, source: "photos" };
+  const place = await placeFor(photo.location.lat, photo.location.lon, lang);
+  return place && { ...place, source: "gps" };
 }
