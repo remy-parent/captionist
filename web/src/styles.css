@@ -100,9 +100,10 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
-.title { width: fit-content; max-width: 100%; padding-bottom: 2px; color: var(--link); overflow-wrap: anywhere; }
+.title { width: fit-content; max-width: 100%; padding-bottom: 2px; overflow-wrap: anywhere; }
+.title, .brand-name { color: var(--link); }
 @supports ((background-clip: text) or (-webkit-background-clip: text)) {
-  .title { background: var(--title); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .title, .brand-name { background: var(--title); -webkit-background-clip: text; background-clip: text; color: transparent; }
 }
 
 /* Top bar: the side columns are equal, so the steps stay centred */
@@ -112,7 +113,12 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   background: var(--toolbar); border-bottom: 1px solid var(--separator);
   -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
 }
-.brand { font-weight: 600; font-size: 15px; }
+.brand { display: flex; align-items: center; gap: 9px; }
+.logo { flex: none; display: block; width: 30px; height: 30px; border-radius: 8px; box-shadow: 0 2px 8px rgba(192, 38, 211, 0.3); }
+.brand-name {
+  font: 800 21px/1.25 ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  letter-spacing: -0.5px;
+}
 .topbar-right { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 
 /* Segmented control */
@@ -378,9 +384,9 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
   .panel { width: 340px; }
 }
 @media (max-width: 720px) {
-  .topbar { grid-template-columns: auto 1fr; padding: 4px 16px; }
-  .brand, .wide-only { display: none; }
-  .topbar .seg-item { padding: 0 12px; }
+  .topbar { grid-template-columns: auto auto 1fr; gap: 8px; padding: 4px 16px; }
+  .brand-name, .wide-only { display: none; }
+  .topbar .seg-item { padding: 0 9px; }
   .layout { display: block; }
   .main { padding: 20px 16px; }
   .photos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -414,7 +420,11 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
   .writing i, .rewriting { animation: none; }
 }
 @media (forced-colors: active) {
-  .title { background: none; color: CanvasText; }
+  .title, .brand-name { background: none; color: CanvasText; }
   .card-focused { border-color: Highlight; }
   .seg-on, .tone-on, .chip-on { outline: 2px solid Highlight; }
+}
+@media (max-width: 380px) {
+  .topbar { grid-template-columns: auto 1fr; }
+  .brand { display: none; }
 }
