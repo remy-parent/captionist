@@ -1,9 +1,8 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   normalizeNames,
   TONE_LABELS,
   TONES,
-  type DraftStatus,
   type PhotoDto,
   type SelectionProgress,
   type Tone,
@@ -23,51 +22,212 @@ export function formatMeta(p: PhotoDto): string {
   return parts.join(" · ");
 }
 
-export const STATUS_LABEL: Record<DraftStatus, string> = {
-  draft: "draft",
-  approved: "approved",
-  skipped: "skipped",
-  written: "written",
-};
+/** "14 Jul": the short date under a thumbnail. */
+export const formatDay = (p: PhotoDto): string =>
+  p.date ? new Date(p.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
 
-const STATUS_TONE: Record<DraftStatus, "draft" | "ok" | "skip"> = {
-  draft: "draft",
-  approved: "ok",
-  skipped: "skip",
-  written: "ok",
-};
+/** "Alfama", or the file name while the place isn't known (it only is once a caption was written). */
+export const photoName = (p: PhotoDto): string => p.draft?.place || p.draft?.city || p.filename;
 
-export function StatusChip({ status }: { status: DraftStatus }) {
-  return <Chip tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Chip>;
+const ICONS = {
+  pin: <><path d="M12 21s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="9" r="2.2" /></>,
+  palette: <><path d="M12 3a9 9 0 1 0 0 18c1.5 0 2.2-1 1.8-2.2-.5-1.5.4-2.8 2-2.8H18a3 3 0 0 0 3-3c0-5.5-4-10-9-10z" /><path d="M7.5 12h.01M10 7.8h.01M15 8h.01" /></>,
+  bulb: <path d="M9 18h6M10 21h4M8.5 14.5a6 6 0 1 1 7 0c-.6.5-.9 1-.9 1.8V17h-5.2v-.7c0-.8-.3-1.3-.9-1.8z" />,
+  link: <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3A4.5 4.5 0 0 0 13 4.6l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />,
+  fork: <path d="M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21v-7M17 14c-2 0-3-1.5-3-5s1-6 3-6z" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  person: <><circle cx="12" cy="8" r="4" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></>,
+  calendar: <><rect x="4" y="5" width="16" height="15" rx="3" /><path d="M4 10h16M8 3v4M16 3v4" /></>,
+  check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  close: <path d="M6 6l12 12M18 6L6 18" />,
+  refresh: <path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" />,
+  more: <path d="M5 12h.01M12 12h.01M19 12h.01" />,
+  chevron: <path d="M9 5l7 7-7 7" />,
+};
+export type IconName = keyof typeof ICONS;
+
+export function Icon({ name, size = 14, width = 2.4 }: { name: IconName; size?: number; width?: number }) {
+  return (
+    <svg
+      className="icon"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={width}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {ICONS[name]}
+    </svg>
+  );
 }
 
-export function Chip({ tone, children }: { tone: "draft" | "ok" | "skip" | "info"; children: ReactNode }) {
-  return <span className={`chip chip-${tone}`}>{children}</span>;
+/** `brand` is the gradient, for the main action of a screen only. */
+export function Pill({
+  kind = "gray",
+  size = "md",
+  className = "",
+  ...props
+}: ComponentProps<"button"> & { kind?: "brand" | "gray" | "link"; size?: "sm" | "md" | "lg" }) {
+  return <button type="button" {...props} className={`pill pill-${kind} pill-${size} ${className}`.trim()} />;
 }
 
-export function Header({
-  step,
-  onStep,
-  children,
+/** A round button with only an icon: always give it an aria-label. */
+export function RoundButton({ icon, className = "", ...props }: ComponentProps<"button"> & { icon: IconName; "aria-label": string }) {
+  return (
+    <button type="button" title={props["aria-label"]} {...props} className={`round ${className}`.trim()}>
+      <Icon name={icon} size={16} />
+    </button>
+  );
+}
+
+/** iOS-style switch: a real checkbox. */
+export function Switch(props: Omit<ComponentProps<"input">, "type" | "role">) {
+  return <input {...props} className="switch" type="checkbox" role="switch" />;
+}
+
+/** iOS-style grouped list: its children are rows. */
+export function GroupedList({ children }: { children: ReactNode }) {
+  return <div className="group">{children}</div>;
+}
+
+export function SwitchRow({ label, title, checked, onChange }: { label: string; title?: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="group-row" title={title}>
+      <span className="grow">{label}</span>
+      <Switch checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
+/** A row that opens in place: "Who's who   Camille, Julien ›". */
+export function DisclosureRow({ label, value, children }: { label: string; value?: string; children: ReactNode }) {
+  return (
+    <details className="disclosure">
+      <summary className="group-row">
+        <span className="grow">{label}</span>
+        {value ? <span className="muted ellipsis">{value}</span> : null}
+        <Icon name="chevron" size={12} />
+      </summary>
+      <div className="disclosure-body">{children}</div>
+    </details>
+  );
+}
+
+export function Card({ focused = false, dimmed = false, className = "", ...props }: ComponentProps<"article"> & { focused?: boolean; dimmed?: boolean }) {
+  return <article {...props} className={`card${focused ? " card-focused" : ""}${dimmed ? " card-dimmed" : ""} ${className}`.trim()} />;
+}
+
+const LONG_PRESS_MS = 500;
+
+/**
+ * A toggle pill. On: tinted, with its icon. Off: outlined, "+ Food". With `onMore`, a "…" button, a right-click
+ * or a long press opens more choices.
+ */
+export function Chip({
+  icon,
+  label,
+  on,
+  ask = false,
+  busy = false,
+  disabled,
+  title,
+  onClick,
+  onMore,
+  moreLabel,
+  moreOpen = false,
 }: {
-  step: Step;
-  onStep: (step: Step) => void;
-  children?: ReactNode;
+  icon: IconName;
+  label: string;
+  on: boolean;
+  /** The click asks Claude for something instead of switching the chip on or off. */
+  ask?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onClick: () => void;
+  onMore?: () => void;
+  moreLabel?: string;
+  moreOpen?: boolean;
 }) {
+  const timer = useRef<number | undefined>(undefined);
+  const pressed = useRef(false);
+  const stop = () => window.clearTimeout(timer.current);
+  useEffect(() => stop, []);
+
+  return (
+    <span className={on ? "chip chip-on" : "chip"}>
+      <button
+        type="button"
+        className="chip-main"
+        aria-pressed={ask ? undefined : on}
+        aria-label={ask ? `Ask Claude: ${label.toLowerCase()}` : undefined}
+        title={title}
+        disabled={disabled}
+        onPointerDown={(e) => {
+          pressed.current = false;
+          if (!onMore || e.pointerType === "mouse") return;
+          timer.current = window.setTimeout(() => {
+            pressed.current = true;
+            onMore();
+          }, LONG_PRESS_MS);
+        }}
+        onPointerUp={stop}
+        onPointerLeave={stop}
+        onPointerCancel={stop}
+        onContextMenu={(e) => {
+          if (!onMore) return;
+          e.preventDefault();
+          stop();
+          // Touch screens send this event during a long press, which already opened the choices
+          if (!pressed.current) onMore();
+          pressed.current = true;
+        }}
+        onClick={() => {
+          const wasLongPress = pressed.current;
+          pressed.current = false;
+          if (!wasLongPress) onClick();
+        }}
+      >
+        {busy ? <span className="spinner spinner-sm" aria-hidden="true" /> : <Icon name={on ? icon : "plus"} size={12} width={2.6} />}
+        <span className="ellipsis">{label}</span>
+      </button>
+      {onMore ? (
+        <button
+          type="button"
+          className="chip-more"
+          aria-label={moreLabel}
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          disabled={disabled}
+          onClick={onMore}
+        >
+          <Icon name="more" size={12} width={3} />
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+/** The slim bar at the top of every screen: the steps in the middle, the actions on the right. */
+export function Header({ step, onStep, children }: { step: Step; onStep: (step: Step) => void; children?: ReactNode }) {
   const steps: [Step, string][] = [
-    ["select", "1 · Select"],
-    ["review", "2 · Review"],
-    ["done", "3 · Done"],
+    ["select", "Select"],
+    ["review", "Review"],
+    ["done", "Done"],
   ];
   return (
     <header className="topbar">
       <div className="brand">Captionist</div>
-      <nav className="steps" aria-label="Steps">
+      <nav className="seg" aria-label="Steps">
         {steps.map(([s, label]) => (
           <button
             key={s}
             type="button"
-            className={s === step ? "pill pill-active" : "pill"}
+            className={s === step ? "seg-item seg-on" : "seg-item"}
             aria-current={s === step ? "step" : undefined}
             onClick={() => onStep(s)}
           >
@@ -81,25 +241,27 @@ export function Header({
 }
 
 export function Segmented<T extends string>({
+  label,
   value,
   options,
   onChange,
 }: {
+  label: string;
   value: T;
   options: [T, string][];
   onChange: (value: T) => void;
 }) {
   return (
-    <div className="seg">
-      {options.map(([v, label]) => (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
         <button
           key={v}
           type="button"
           aria-pressed={v === value}
-          className={v === value ? "btn btn-dark" : "btn"}
+          className={v === value ? "seg-item seg-on" : "seg-item"}
           onClick={() => onChange(v)}
         >
-          {label}
+          {text}
         </button>
       ))}
     </div>
@@ -110,46 +272,60 @@ export function Thumb({ photo }: { photo: PhotoDto }) {
   if (photo.thumbUrl) return <img className="thumb" src={photo.thumbUrl} alt={photo.filename} loading="lazy" />;
   return (
     <div className="thumb thumb-empty" role="img" aria-label={photo.filename}>
-      preview unavailable
+      Preview unavailable
     </div>
   );
 }
 
-/** Tone checkboxes. Several can be checked; the last checked one can't be unchecked. */
-export function ToneChecks({
-  legend,
+/** The tones shown first on a card; "···" reveals the others. */
+const MAIN_TONES: Tone[] = ["funny", "tender", "poetic"];
+
+/** Tone buttons. Several can be on; the last one can't be turned off. `compact`: the small version of a card. */
+export function TonePicker({
   value,
   onChange,
   disabled = false,
   compact = false,
 }: {
-  legend: string;
   value: Tone[];
   onChange: (tones: Tone[]) => void;
   disabled?: boolean;
   compact?: boolean;
 }) {
+  const [all, setAll] = useState(false);
+  const others = TONES.filter((t) => !MAIN_TONES.includes(t));
+  // A tone that is on is never hidden
+  const expanded = !compact || all || others.some((t) => value.includes(t));
+  const shown = !compact ? TONES : expanded ? [...MAIN_TONES, ...others] : MAIN_TONES;
   return (
-    <fieldset className={compact ? "tones tones-compact" : "tones"} disabled={disabled}>
-      <legend className={compact ? "muted small" : "label"}>{legend}</legend>
-      <div className="tones-list">
-        {TONES.map((tone) => {
-          const checked = value.includes(tone);
-          const last = checked && value.length === 1;
-          return (
-            <label key={tone} className="check" title={last ? "At least one tone" : undefined}>
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={last}
-                onChange={(e) => onChange(TONES.filter((t) => (t === tone ? e.target.checked : value.includes(t))))}
-              />
-              {TONE_LABELS[tone]}
-            </label>
-          );
-        })}
-      </div>
-    </fieldset>
+    <div className={compact ? "seg seg-wrap" : "tones"} role="group" aria-label="Tones">
+      {shown.map((tone) => {
+        const on = value.includes(tone);
+        const last = on && value.length === 1;
+        const look = compact ? (on ? "seg-item seg-on" : "seg-item") : on ? "tone tone-on" : "tone";
+        return (
+          <button
+            key={tone}
+            type="button"
+            className={look}
+            aria-pressed={on}
+            aria-disabled={last || undefined}
+            title={last ? "At least one tone" : undefined}
+            disabled={disabled}
+            onClick={() => {
+              if (!last) onChange(TONES.filter((t) => (t === tone ? !on : value.includes(t))));
+            }}
+          >
+            {TONE_LABELS[tone]}
+          </button>
+        );
+      })}
+      {!expanded ? (
+        <button type="button" className="seg-item" aria-label="More tones" aria-expanded={false} disabled={disabled} onClick={() => setAll(true)}>
+          <Icon name="more" width={3} />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -158,7 +334,7 @@ export function LoadingPanel({ progress, slow }: { progress: SelectionProgress |
   const exporting = progress?.phase === "exporting" && progress.total > 0;
   return (
     <main className="loading" aria-busy="true">
-      <div className="panel-card loading-card" role="status" aria-live="polite">
+      <div className="loading-card" role="status" aria-live="polite">
         <div className="spinner" aria-hidden="true" />
         <div>
           <h1>Reading the selection from Photos…</h1>
@@ -203,10 +379,10 @@ export function PeopleEditor({
   };
   return (
     <div className="people">
-      <span className="muted small">People:</span>
+      <span className="muted small">People</span>
       {names.length === 0 ? <span className="muted small">none</span> : null}
       {names.map((name) => (
-        <span key={name} className="chip chip-info person">
+        <span key={name} className="person">
           {name}
           <button
             type="button"
@@ -215,7 +391,7 @@ export function PeopleEditor({
             disabled={disabled}
             onClick={() => onChange(names.filter((n) => n !== name))}
           >
-            ✕
+            <Icon name="close" size={10} width={3} />
           </button>
         </span>
       ))}
@@ -231,6 +407,9 @@ export function PeopleEditor({
           if (e.key === "Enter") {
             e.preventDefault();
             add();
+          } else if (e.key === "Escape" && draft) {
+            e.preventDefault();
+            setDraft("");
           }
         }}
         onBlur={() => draft.trim() && add()}

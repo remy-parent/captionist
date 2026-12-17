@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PhotoDto } from "../../../src/shared/types";
-import { Thumb } from "../ui";
+import { Icon, Pill, Thumb } from "../ui";
 
 type CopyState = { key: string; ok: boolean } | null;
 
@@ -47,14 +47,12 @@ type Props = {
   busy: boolean;
   onUndo: (ids: string[]) => void;
   onReview: () => void;
-  onNew: () => void;
 };
 
-export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
+export function Done({ photos, busy, onUndo, onReview }: Props) {
   const written = photos.filter((p) => p.draft?.status === "written");
   const pending = photos.filter((p) => p.draft && (p.draft.status === "draft" || p.draft.status === "approved")).length;
   const skipped = photos.filter((p) => p.draft?.status === "skipped").length;
-  const rest = pending + skipped;
   const n = written.length;
   const { state, copy, label } = useCopy();
   const captionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -63,92 +61,81 @@ export function Done({ photos, busy, onUndo, onReview, onNew }: Props) {
   const allText = written.map((p) => p.draft?.caption ?? "").join("\n\n");
   const copyOne = (p: PhotoDto) => void copy(p.id, p.draft?.caption ?? "", captionRefs.current[p.id] ?? null);
 
+  const back = pending > 0 ? `Review the ${pending} other${pending !== 1 ? "s" : ""}` : "Back to review";
+
   return (
     <main className="done">
-      <section className="panel-card">
-        <div className="done-head">
-          <div className="done-icon" aria-hidden="true">✓</div>
-          <div>
-            <h1>
-              {n === 0
-                ? "Nothing written yet"
-                : `${n} caption${n !== 1 ? "s" : ""} written to Photos`}
-            </h1>
-            {n > 0 ? (
-              <p className="muted">To check: in Photos, select a photo and open Info with ⌘I.</p>
-            ) : null}
-          </div>
-        </div>
-
+      <div className="done-head">
         {n > 0 ? (
-          <>
-            <div className="copy-bar">
-              <button type="button" className="btn" onClick={() => void copy("all", allText, allRef.current)}>
-                {label("all", `Copy all (${n})`)}
-              </button>
-              <span className="muted small">A blank line separates the photos. Click a caption to copy it.</span>
-              {/* Holds every caption so it can be selected for ⌘C if the clipboard API is refused */}
-              <textarea ref={allRef} className="copy-buffer" readOnly tabIndex={-1} aria-hidden="true" value={allText} />
-            </div>
-            <ul className="list">
-              {written.map((p) => (
-                <li key={p.id}>
-                  <div className="li-thumb"><Thumb photo={p} /></div>
-                  <div className="li-text">
-                    <strong>{p.filename}</strong>
-                    {/* Mouse shortcut; the Copy button next to it is the keyboard path */}
-                    <div
-                      ref={(el) => {
-                        captionRefs.current[p.id] = el;
-                      }}
-                      className="muted copyable"
-                      title="Click to copy"
-                      onClick={() => copyOne(p)}
-                    >
-                      {p.draft?.caption}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn"
-                    aria-label={`Copy the caption of ${p.filename}`}
-                    onClick={() => copyOne(p)}
-                  >
-                    {label(p.id, "Copy")}
-                  </button>
-                  <button type="button" className="btn" disabled={busy} onClick={() => onUndo([p.id])}>
-                    Undo
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="done-actions">
-              <button type="button" className="btn" disabled={busy} onClick={() => onUndo(written.map((p) => p.id))}>
-                Undo {n} write{n !== 1 ? "s" : ""}
-              </button>
-              <span className="muted small">The previous caption is restored (empty if the photo had none).</span>
-            </div>
-          </>
+          <span className="done-icon">
+            <Icon name="check" size={28} width={3} />
+          </span>
         ) : null}
-        {/* Announces the result to screen readers */}
-        <span className="sr-only" aria-live="polite">
-          {state ? (state.ok ? "Copied to the clipboard." : "Copy failed: the text is selected, press Command C.") : ""}
-        </span>
-      </section>
+        <h1 className="title">{n === 0 ? "Nothing added yet" : `${n} caption${n !== 1 ? "s" : ""} added to Photos`}</h1>
+        <p>{n > 0 ? "In Photos, select a photo and press ⌘I to see its caption." : "Approve some captions, then add them to Photos."}</p>
+      </div>
 
-      <section className="panel-card">
-        <h2>{rest > 0 ? `${rest} photo${rest !== 1 ? "s" : ""} not written yet` : "All done"}</h2>
-        {rest > 0 ? (
-          <p className="muted">
-            {pending} draft or approved, {skipped} skipped.
-            They stay saved: you can resume later.
+      {n > 0 ? (
+        <ul className="list">
+          {written.map((p) => (
+            <li key={p.id} title={p.filename}>
+              <Thumb photo={p} />
+              {/* Mouse shortcut; the Copy button next to it is the keyboard path */}
+              <div
+                ref={(el) => {
+                  captionRefs.current[p.id] = el;
+                }}
+                className="copyable"
+                title="Click to copy"
+                onClick={() => copyOne(p)}
+              >
+                {p.draft?.caption}
+              </div>
+              <div className="list-actions">
+                <Pill size="sm" aria-label={`Copy the caption of ${p.filename}`} onClick={() => copyOne(p)}>
+                  {label(p.id, "Copy")}
+                </Pill>
+                <Pill size="sm" kind="link" aria-label={`Undo the caption of ${p.filename}`} disabled={busy} onClick={() => onUndo([p.id])}>
+                  Undo
+                </Pill>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      <div className="done-actions">
+        {n > 0 ? (
+          <Pill title="A blank line separates the photos" onClick={() => void copy("all", allText, allRef.current)}>
+            {label("all", "Copy all")}
+          </Pill>
+        ) : null}
+        <Pill kind={pending > 0 ? "brand" : "gray"} onClick={onReview}>{back}</Pill>
+      </div>
+
+      <div className="done-note">
+        {n > 0 ? (
+          <p>
+            Undo puts back the caption the photo had before (empty if it had none).{" "}
+            <Pill size="sm" kind="link" disabled={busy} onClick={() => onUndo(written.map((p) => p.id))}>
+              {n === 1 ? "Undo it" : `Undo all ${n}`}
+            </Pill>
           </p>
         ) : null}
-        <div className="actions">
-          <button type="button" className="btn btn-primary" onClick={onReview}>Back to review</button>
-          <button type="button" className="btn" onClick={onNew}>New selection</button>
-        </div>
-      </section>
+        {pending + skipped > 0 ? (
+          <p>
+            {[pending > 0 ? `${pending} not added yet` : "", skipped > 0 ? `${skipped} skipped` : ""].filter(Boolean).join(", ")}: they stay
+            saved, you can resume later.
+          </p>
+        ) : null}
+      </div>
+
+      {/* Holds every caption so it can be selected for ⌘C if the clipboard API is refused */}
+      <textarea ref={allRef} className="copy-buffer" readOnly tabIndex={-1} aria-hidden="true" value={allText} />
+      {/* Announces the result to screen readers */}
+      <span className="sr-only" aria-live="polite">
+        {state ? (state.ok ? "Copied to the clipboard." : "Copy failed: the text is selected, press Command C.") : ""}
+      </span>
     </main>
   );
 }

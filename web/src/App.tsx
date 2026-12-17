@@ -17,7 +17,7 @@ import { api } from "./api";
 import { Done } from "./screens/Done";
 import { Review } from "./screens/Review";
 import { Select, type Settings } from "./screens/Select";
-import { Header, LoadingPanel, type Step } from "./ui";
+import { Header, LoadingPanel, Pill, RoundButton, type Step } from "./ui";
 
 /** After this long, the loading panel suggests why Photos may be slow. */
 const SLOW_LOAD_MS = 20_000;
@@ -324,29 +324,40 @@ export default function App() {
   }
 
   const current: Step = photos.length === 0 ? "select" : step;
+  const approved = photos.filter((p) => p.draft?.status === "approved").length;
 
   return (
     <div className="app">
       <Header step={current} onStep={setStep}>
-        {photos.length > 0 ? (
+        {photos.length === 0 ? null : current === "review" ? (
           <>
-            <span className="muted">{photos.length} photo{photos.length !== 1 ? "s" : ""} loaded</span>
-            <button type="button" className="btn" disabled={busy !== null} onClick={() => void loadSelection()}>
-              Reload selection
-            </button>
+            <RoundButton icon="refresh" aria-label="Reload from Photos" disabled={busy !== null} onClick={() => void loadSelection()} />
+            <Pill
+              kind="brand"
+              size="sm"
+              aria-label={busy === "commit" ? undefined : `Add ${approved} to Photos`}
+              disabled={approved === 0 || busy === "commit"}
+              onClick={() => void commit()}
+            >
+              {busy === "commit" ? "Adding…" : <span>Add {approved}<span className="wide-only"> to Photos</span></span>}
+            </Pill>
           </>
-        ) : null}
+        ) : (
+          <Pill size="sm" disabled={busy !== null} onClick={() => void loadSelection()}>
+            {current === "done" ? "New selection" : <span>Reload<span className="wide-only"> from Photos</span></span>}
+          </Pill>
+        )}
       </Header>
 
       {config && !config.hasApiKey ? (
         <div className="banner" role="alert">
-          ANTHROPIC_API_KEY is missing: set it in the terminal before running <code>npm start</code>.
+          <span>ANTHROPIC_API_KEY is missing: set it in the terminal before running <code>npm start</code>.</span>
         </div>
       ) : null}
       {banner ? (
         <div className="banner" role="alert">
           <span>{banner}</span>
-          <button type="button" className="btn" onClick={() => setBanner(null)}>Close</button>
+          <Pill size="sm" onClick={() => setBanner(null)}>Close</Pill>
         </div>
       ) : null}
 
@@ -377,6 +388,7 @@ export default function App() {
 
       {busy !== "load" && current === "review" ? (
         <Review
+          batchContext={settings.globalContext}
           photos={photos}
           generating={busy === "generate"}
           errors={errors}
@@ -410,7 +422,6 @@ export default function App() {
           busy={busy === "undo"}
           onUndo={(ids) => void undo(ids)}
           onReview={() => setStep("review")}
-          onNew={() => void loadSelection()}
         />
       ) : null}
     </div>
