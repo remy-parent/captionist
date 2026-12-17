@@ -995,6 +995,107 @@ describe("draft → review → commit workflow", () => {
     });
   });
 
+  describe("date in the caption", () => {
+    const D1 = "T1/L0/001";
+    const NO_DATE = "T2/L0/001";
+    const gen = async (captions, extra = {}, id = D1) => {
+      mock.queue.push(...captions.map((c) => reply(JSON.stringify(typeof c === "string" ? { caption: c } : c))));
+      const before = mock.calls.length;
+      const events = await generate({ ids: [id], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
+      assert.equal(mock.queue.length, 0, "every scripted answer is used");
+      return { ...events[0], calls: mock.calls.length - before, sent: mock.calls.at(-1) };
+    };
+    const NEVER = /^La légende ne doit pas donner la date de la photo : ni jour, ni jour de la semaine, ni mois, ni année/m;
+    const SAY = /^Dis quand la photo a été prise, à l'intérieur de la phrase.*« un 4 juin », « un dimanche de juin », « été 2026 ».*n'en invente jamais une/m;
+    const on = { perPhotoShowDate: { [D1]: true } };
+    const off = { perPhotoShowDate: { [D1]: false } };
+    const load = async (date) => {
+      const photo = (id, d) => ({ id, filename: `${id.slice(0, 2)}.HEIC`, description: null, date: d, location: { lat: 0, lon: -30 } });
+      fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([photo(D1, date), photo(NO_DATE, null)]));
+      await postJson("/api/selection", {});
+    };
+
+    before(() => load("2026-06-14T12:00:00.000Z")); // a Sunday
+    after(async () => {
+      fs.rmSync(path.join(tmp, "selection.json"), { force: true });
+      await postJson("/api/selection", {});
+    });
+
+    it("unchecked by default: the date is sent as context, with the rule not to write it", async () => {
+      const { draft, sent, calls } = await gen(["Ça sent l'été"]);
+      assert.deepEqual([draft.showDate, calls], [false, 1]);
+      assert.match(sent.text, /^Date de prise de vue : 14 juin 2026$/m);
+      assert.match(sent.system, NEVER);
+      assert.doesNotMatch(sent.system, SAY);
+      assert.match((await gen(["Smells like summer"], { lang: "en" })).sent.system, /^The caption must not give the date of the photo/m);
+    });
+
+    it("unchecked: a caption with the photo's month or year is asked for again, then refused", async () => {
+      for (const dated of ["Un dimanche de juin à la plage", "Été 2026, déjà", "Plage du 14/06"]) {
+        const ok = await gen([dated, "La plage, enfin"]);
+        assert.deepEqual([ok.calls, ok.draft.caption], [2, "La plage, enfin"], dated);
+      }
+      const ko = await gen(["Juin à la plage", "Un 14 juin parfait"]);
+      assert.deepEqual([ko.type, ko.message], ["error", "the caption gave the date (juin), even after a retry"]);
+      assert.equal(draftOf((await getJson("/api/photos")).photos, D1).caption, "La plage, enfin", "the earlier caption stays");
+    });
+
+    it("unchecked: other numbers, the fun fact, and words from the owner are not mistaken for the date", async () => {
+      const fact = await gen([{ caption: "Plus de 20260 vagues", fun_fact: "Ouvert en juin 2026." }]);
+      assert.deepEqual([fact.calls, fact.draft.lines[1].text], [1, "Ouvert en juin 2026."]);
+      assert.equal((await gen(["Le festival Juin en fête"], { globalContext: "Festival Juin en fête" })).calls, 1);
+      await load("2026-03-08T12:00:00.000Z");
+      assert.equal((await gen(["Une photo de la planète Mars"])).calls, 1);
+      assert.equal((await gen(["Un 8 mars de rêve", "Un rêve"])).calls, 2);
+      await load("2026-05-08T12:00:00.000Z");
+      assert.equal((await gen(["May the sea be with you"], { lang: "en" })).calls, 1);
+      await load("2026-06-14T12:00:00.000Z");
+    });
+
+    it("checked: Claude gets the date with its day, and weaves it in; the choice is stored", async () => {
+      const { draft, sent, calls } = await gen(["Un dimanche de juin comme on les aime"], on);
+      assert.deepEqual([calls, draft.showDate, draft.caption], [1, true, "Un dimanche de juin comme on les aime"]);
+      assert.match(sent.text, /^Date de prise de vue : dimanche 14 juin 2026$/m);
+      assert.match(sent.system, SAY);
+      assert.doesNotMatch(sent.system, NEVER);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[D1].showDate, true);
+      // Kept by later generations that don't say otherwise
+      const en = await gen(["One Sunday in June"], { lang: "en" });
+      assert.equal(en.draft.showDate, true);
+      assert.match(en.sent.text, /^Date taken : Sunday, June 14, 2026$/m);
+      assert.match(en.sent.system, /^Say when the photo was taken, inside the caption sentence/m);
+    });
+
+    it("checked with metadata off: the date is sent, not the position", async () => {
+      const { sent } = await gen(["Un 14 juin"], { ...on, includeMeta: false });
+      assert.match(sent.text, /dimanche 14 juin 2026/);
+      assert.doesNotMatch(sent.text, /GPS/);
+      assert.doesNotMatch((await gen(["La plage"], { ...off, includeMeta: false })).sent.text, /juin/);
+    });
+
+    it("a photo without a date never gets one", async () => {
+      const { sent, draft } = await gen(["La plage"], { perPhotoShowDate: { [NO_DATE]: true } }, NO_DATE);
+      assert.equal(draft.caption, "La plage");
+      assert.match(sent.system, NEVER);
+      assert.doesNotMatch(sent.system, SAY);
+      assert.doesNotMatch(sent.text, /Date de prise de vue/);
+    });
+
+    it("toggling rewrites the caption only, and doesn't change the People choice", async () => {
+      const first = await gen([{ caption: "Avant", fun_fact: "Un fait." }], { ...off, perPhotoNames: { [D1]: true } });
+      const checked = await gen(["Un dimanche de juin"], { ...on, onlyCaption: true });
+      assert.equal(checked.draft.caption, "Un dimanche de juin\n🧐 Un fait.");
+      assert.deepEqual(checked.draft.lines, first.draft.lines);
+      assert.deepEqual([checked.draft.showDate, checked.draft.names], [true, true]);
+      assert.deepEqual(Object.keys(checked.sent.format.schema.properties), ["caption"]);
+      const people = await gen(["Toujours en juin"], { perPhotoNames: { [D1]: false }, onlyCaption: true });
+      assert.deepEqual([people.draft.showDate, people.draft.names], [true, false], "nor does People change the date");
+      const unchecked = await gen(["La plage"], { ...off, onlyCaption: true });
+      assert.deepEqual([unchecked.draft.caption, unchecked.draft.showDate], ["La plage\n🧐 Un fait.", false]);
+      assert.match(unchecked.sent.system, NEVER);
+    });
+  });
+
   describe("place from Photos (Apple)", () => {
     const MAPS = "https://www.google.com/maps/search/?api=1&query=";
     const id = (uuid) => `${uuid}/L0/001`;

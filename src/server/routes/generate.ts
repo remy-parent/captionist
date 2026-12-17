@@ -60,6 +60,7 @@ generateRoutes.post("/generate", async (c) => {
         const tones = tonesFor(p.id);
         const emoji = emojiFor(p.id);
         const names = req.perPhotoNames?.[p.id] ?? existing?.names ?? false;
+        const showDate = req.perPhotoShowDate?.[p.id] ?? existing?.showDate ?? false;
         const onlyCaption = req.onlyCaption === true && existing !== undefined && existing !== null;
         // The lines that stay are in the draft's language
         const lang = (onlyCaption && existing.lang) || req.lang;
@@ -90,7 +91,9 @@ generateRoutes.post("/generate", async (c) => {
           nearby,
           globalContext: req.globalContext,
           photoContext,
-          date: req.includeMeta ? p.date : null,
+          // Asked for in the caption: sent even if metadata is off (the date only)
+          date: req.includeMeta || showDate ? p.date : null,
+          showDate: showDate && Boolean(p.date),
           location: req.includeMeta ? p.location : null,
           previous: feedback && existing ? captionOnly(existing.caption, existing.lines) : undefined,
           feedback,
@@ -107,6 +110,7 @@ generateRoutes.post("/generate", async (c) => {
             tones,
             emoji,
             names,
+            showDate,
             people,
           });
           await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
@@ -131,6 +135,7 @@ generateRoutes.post("/generate", async (c) => {
           tones,
           emoji,
           names,
+          showDate,
           people,
           place: ownerPlace ?? found?.name ?? "",
           city: ownerPlace ? existing?.city : found?.city || details.landmarkCity || undefined,

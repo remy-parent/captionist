@@ -39,6 +39,8 @@ type Props = {
   onEmoji: (id: string, emoji: boolean) => void;
   /** Whether one photo's caption may mention people: rewrites the caption, keeps its lines. */
   onNames: (id: string, names: boolean) => void;
+  /** Whether one photo's caption may say when it was taken: rewrites the caption, keeps its lines. */
+  onShowDate: (id: string, showDate: boolean) => void;
   knownPeople: string[];
   peopleOf: (photo: PhotoDto) => string[];
   /** Edits the names of one photo; used at its next (re)generation. */
@@ -92,6 +94,7 @@ export function Review(p: Props) {
           generalEmoji={p.generalEmoji}
           onEmoji={p.onEmoji}
           onNames={p.onNames}
+          onShowDate={p.onShowDate}
           knownPeople={p.knownPeople}
           people={p.peopleOf(photo)}
           onPeople={p.onPeople}
@@ -117,6 +120,7 @@ type RowProps = {
   generalEmoji: boolean;
   onEmoji: (id: string, emoji: boolean) => void;
   onNames: (id: string, names: boolean) => void;
+  onShowDate: (id: string, showDate: boolean) => void;
   knownPeople: string[];
   people: string[];
   onPeople: (id: string, names: string[]) => void;
@@ -138,6 +142,7 @@ function Row({
   generalEmoji,
   onEmoji,
   onNames,
+  onShowDate,
   knownPeople,
   people,
   onPeople,
@@ -263,7 +268,16 @@ function Row({
                 <input type="checkbox" checked={draft.names ?? false} onChange={(e) => onNames(photo.id, e.target.checked)} />
                 People
               </label>
-              <span className="muted small">Mention who is in the photo. Rewrites the caption only.</span>
+              <label className="check" title={photo.date ? undefined : "Photos has no date for this photo"}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(photo.date && draft.showDate)}
+                  disabled={!photo.date}
+                  onChange={(e) => onShowDate(photo.id, e.target.checked)}
+                />
+                Date
+              </label>
+              <span className="muted small">Say who is in the photo, or when it was taken. Rewrites the caption only.</span>
             </div>
             {(draft.lines ?? []).map((line, i) => (
               <div key={i} className="line">

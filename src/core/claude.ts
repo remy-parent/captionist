@@ -213,6 +213,44 @@ function namesRule(lang: Lang, names: boolean): string {
         "Parle du reste : le lieu, les objets, le plat, les animaux, la lumière, l'ambiance. Si des personnes remplissent la photo, parle du décor ou du moment.";
 }
 
+/** Whether the caption may say when the photo was taken. After the context and the examples, which may give a date. */
+function dateRule(lang: Lang, show: boolean): string {
+  if (lang === "en") {
+    return show
+      ? "Say when the photo was taken, inside the caption sentence: weave the date in naturally, whole or in part, the way people say it (\"one June 4th\", \"a Sunday in June\", \"summer 2026\" are only models). " +
+          "Use only the date taken given in the message: never invent, change or complete one. Never put it alone at the start or the end, like a label."
+      : "The caption must not give the date of the photo: no day, day of the week, month or year, even if the context or the rewritten captions do. " +
+          "The date only helps you understand the photo (the season, a holiday). This is about the caption only, not the other fields.";
+  }
+  return show
+    ? "Dis quand la photo a été prise, à l'intérieur de la phrase de la légende : glisse la date naturellement, entière ou en partie, comme on le dirait (« un 4 juin », « un dimanche de juin », « été 2026 » ne sont que des modèles). " +
+        "Utilise uniquement la date de prise de vue du message : n'en invente jamais une, ne la change pas, ne la complète pas. Ne la pose jamais seule au début ou à la fin, comme une étiquette."
+    : "La légende ne doit pas donner la date de la photo : ni jour, ni jour de la semaine, ni mois, ni année, même si le contexte ou les légendes réécrites le font. " +
+        "La date t'aide seulement à comprendre la photo (la saison, une fête). Cela ne concerne que la légende, pas les autres champs.";
+}
+
+/** Month names that are also ordinary words: only a date next to a number or after "in". */
+const AMBIGUOUS_MONTHS = ["mars", "march", "may"];
+
+/**
+ * The part of the photo's date written in the caption (its month, its year, or "4/6"), if any: a safety net, the rest
+ * is up to the prompt. A word the owner gave (`given`: a context, a place, a name) doesn't count.
+ */
+function dateIn(caption: string, date: string | null | undefined, lang: Lang, given: string): string | undefined {
+  const taken = new Date(date ?? NaN);
+  if (Number.isNaN(taken.getTime())) return undefined;
+  const month = taken.toLocaleDateString(LABELS[lang].locale, { month: "long" });
+  const [d, m] = [taken.getDate(), taken.getMonth() + 1];
+  const patterns = [
+    AMBIGUOUS_MONTHS.includes(month.toLowerCase()) ? `(?:\\d(?:er|st|nd|rd|th)?|en|in) ${month}|${month} \\d+` : month,
+    String(taken.getFullYear()),
+    `0?${d}/0?${m}|0?${m}/0?${d}`,
+  ];
+  const find = (text: string, pattern: string) =>
+    new RegExp(`(?<![\\p{L}\\p{N}])(?:${pattern})(?![\\p{L}\\p{N}])`, "iu").exec(text.normalize("NFC"))?.[0];
+  return patterns.map((p) => (find(given, p) ? undefined : find(caption, p))).find(Boolean);
+}
+
 /**
  * The first name or relation of these people found in the caption, if any: a safety net, the rest is up to the prompt.
  * A name that is also in the place (Florence) doesn't count.
@@ -242,6 +280,7 @@ export function systemPrompt(
   withPlaceName = false,
   names?: boolean,
   withNearby = false,
+  showDate?: boolean,
 ): string {
   const voice = examplesSection(lang, examples);
   const mention = names !== false;
@@ -270,6 +309,7 @@ export function systemPrompt(
       voice,
       mention ? ownerRule(lang, people, examples.length > 0) : "",
       names === undefined ? "" : namesRule(lang, names),
+      showDate === undefined ? "" : dateRule(lang, showDate),
       emojiRule(lang, emoji, examples.length > 0),
       withDetails ? detailsRule(lang, withPlaceName) : "Reply with the caption only.",
     ]
@@ -295,6 +335,7 @@ export function systemPrompt(
     voice,
     mention ? ownerRule(lang, people, examples.length > 0) : "",
     names === undefined ? "" : namesRule(lang, names),
+    showDate === undefined ? "" : dateRule(lang, showDate),
     emojiRule(lang, emoji, examples.length > 0),
     withDetails ? detailsRule(lang, withPlaceName) : "Réponds uniquement avec la légende.",
   ]
@@ -328,6 +369,8 @@ export type DescribeInput = {
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
+  /** Whether the caption may give the date: false = not at all, true = inside the sentence (needs `date`). Missing = no rule. */
+  showDate?: boolean;
   location?: { lat: number; lon: number } | null;
   /** For regeneration: previous caption + user feedback. */
   previous?: string;
@@ -388,7 +431,7 @@ const LABELS = {
   },
 } as const;
 
-type ContextInput = Pick<DescribeInput, "lang" | "people" | "place" | "nearby" | "globalContext" | "photoContext" | "date" | "location">;
+type ContextInput = Pick<DescribeInput, "lang" | "people" | "place" | "nearby" | "globalContext" | "photoContext" | "date" | "showDate" | "location">;
 
 /** What is known about the photo, one item per line. */
 function contextLines(input: ContextInput): string[] {
@@ -411,7 +454,13 @@ function contextLines(input: ContextInput): string[] {
     lines.push(`${L.nearby} : ${list.join(" ; ")}`);
   }
   if (input.date) {
-    const date = new Date(input.date).toLocaleDateString(L.locale, { day: "numeric", month: "long", year: "numeric" });
+    const date = new Date(input.date).toLocaleDateString(L.locale, {
+      // Given, so that Claude doesn't work it out
+      ...(input.showDate ? { weekday: "long" } : {}),
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
     lines.push(`${L.date} : ${date}`);
   }
   if (input.location) lines.push(`${L.gps} : ${input.location.lat.toFixed(4)}, ${input.location.lon.toFixed(4)}`);
@@ -626,7 +675,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
   const emoji = input.emoji ?? false;
   const withPlaceName = Boolean(input.withDetails && input.place?.source === "photos");
   let problem = "";
-  // One retry when the caption isn't a single clean line, lacks its emoji or mentions someone it shouldn't (the model's output varies between calls)
+  // One retry when the caption isn't a single clean line, lacks its emoji, or mentions someone or a date it shouldn't (the model's output varies between calls)
   for (let attempt = 1; attempt <= 2; attempt++) {
     const system = systemPrompt(
       input.lang,
@@ -640,14 +689,18 @@ export async function describeImage(client: Anthropic, model: string, input: Des
       withPlaceName,
       input.names,
       Boolean(input.nearby?.length),
+      input.showDate,
     );
     const format = withPlaceName ? PLACE_NAME_FORMAT : input.withDetails ? DETAILS_FORMAT : CAPTION_FORMAT;
     const text = await ask(client, model, system, format, input.imageBase64, userText(input), "caption");
     const raw = parseObject(text);
     const caption = captionOf(raw, effectiveStyle(input.style, usedTones(input.tones ?? DEFAULT_TONES)), emoji);
     const mentioned = caption && input.names === false ? mentionedIn(caption, input.people ?? [], input.place?.name) : undefined;
+    const given = [input.globalContext, input.photoContext, input.feedback, input.place?.name, ...(input.people ?? []).map((p) => p.name)].join("\n");
+    const dated = caption && input.showDate === false ? dateIn(caption, input.date, input.lang, given) : undefined;
     if (!caption) problem = "the caption was not a single short line";
     else if (mentioned) problem = `the caption mentioned someone (${mentioned})`;
+    else if (dated) problem = `the caption gave the date (${dated})`;
     else if (emoji && splitEmoji(caption).emoji.length !== 1) problem = "the caption had no emoji";
     else return { caption, details: cleanDetails(raw, input.lang) };
   }

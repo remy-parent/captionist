@@ -58,6 +58,8 @@ export type DraftDto = {
   emoji?: boolean;
   /** Whether the caption may mention the people in the photo (missing = no). */
   names?: boolean;
+  /** Whether the caption may say when the photo was taken (missing = no). */
+  showDate?: boolean;
   /** Claude's caption as generated, without the lines, before any edit by the user (used to learn from rewrites). */
   generatedCaption?: string;
   /** Language the caption was generated in. */
@@ -164,6 +166,8 @@ export type GenerateRequest = {
   perPhotoEmoji?: Record<string, boolean>;
   /** Whether the caption may mention people (key = photo id). Default: the choice in the draft, else no. */
   perPhotoNames?: Record<string, boolean>;
+  /** Whether the caption may say when the photo was taken (key = photo id). Default: the choice in the draft, else no. */
+  perPhotoShowDate?: Record<string, boolean>;
   /** Photos that already have a draft: rewrite the caption and keep the lines under it. */
   onlyCaption?: boolean;
   /** Names of the people in each photo, as edited by the user (key = photo id). Default: names from Photos. */
