@@ -12,7 +12,7 @@ export type PreparedImage = { fullPath: string; thumbPath: string | null };
 /**
  * Exports the photo from Photos (rendered JPEG) into workDir/<index>/, then
  * resizes it with sips (bundled with macOS): 1568px max for Claude,
- * 480px for the UI thumbnail. The one for Claude has no metadata (position, date, camera).
+ * 1200px for the photo cards of the UI (sharp on Retina screens). The one for Claude has no metadata (position, date, camera).
  */
 export async function prepareImage(
   ref: PhotoRef,
@@ -36,7 +36,7 @@ export async function prepareImage(
   let thumbPath: string | null = null;
   if (withThumb) {
     thumbPath = join(dir, "thumb.jpg");
-    await execFileAsync("sips", ["-Z", "480", "-s", "format", "jpeg", source, "--out", thumbPath]);
+    await execFileAsync("sips", ["-Z", "1200", "-s", "format", "jpeg", source, "--out", thumbPath]);
   }
   return { fullPath, thumbPath };
 }

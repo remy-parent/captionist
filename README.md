@@ -98,7 +98,7 @@ TypeScript end to end. A small Node server orchestrates three things: Photos (th
 | --- | --- |
 | `src/core/photos.jxa.js` | The only code that talks to Photos: `list`, `export`, `set` (3 commands) |
 | `src/core/photos.ts` | Typed wrapper that runs the JXA script through `osascript` (must stay next to `photos.jxa.js`) |
-| `src/core/images.ts` | Exports a rendered JPEG and resizes it with `sips` (1568 px for Claude, 480 px thumbnail) |
+| `src/core/images.ts` | Exports a rendered JPEG and resizes it with `sips` (1568 px for Claude, 1200 px for the photo cards) |
 | `src/core/claude.ts` | System prompt, user message assembly, Claude API call |
 | `src/core/pool.ts` | Small concurrency-limited worker pool |
 | `src/server/index.ts` | Server entry point: assembles the app, serves the front end, starts and shuts down |
