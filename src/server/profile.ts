@@ -1,9 +1,10 @@
 // Who's who, in ~/.captionist/profile.json (next to the drafts, never in the repo):
 // the owner's name in Photos, relations ("Julie" = "ma sœur"), and whether to read
 // names from the Photos library.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeNames, type Profile, type Relation } from "../shared/types.js";
+import { saveJson } from "./files.js";
 import { DATA_DIR } from "./store.js";
 
 const FILE = join(DATA_DIR, "profile.json");
@@ -41,7 +42,6 @@ export function getProfile(): Profile {
 
 export async function saveProfile(value: unknown): Promise<Profile> {
   profile = cleanProfile(value);
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(FILE, JSON.stringify(profile, null, 2));
+  await saveJson(FILE, profile);
   return profile;
 }

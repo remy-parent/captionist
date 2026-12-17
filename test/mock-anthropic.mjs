@@ -20,6 +20,7 @@ export function startMockAnthropic() {
         format: json.output_config?.format,
         system: String(json.system),
         imageType: blocks.find((b) => b.type === "image")?.source?.media_type,
+        image: blocks.find((b) => b.type === "image")?.source?.data,
         text: blocks.find((b) => b.type === "text")?.text ?? "",
       });
       res.writeHead(200, { "content-type": "application/json" });

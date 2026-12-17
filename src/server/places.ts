@@ -4,10 +4,11 @@
 // request per second, an identifying User-Agent, caching, and the "© OpenStreetMap" attribution.
 // Results are cached in ~/.captionist/places.json by coordinates rounded to ~10 m. Errors are not
 // cached and never block a caption: the photo is simply captioned without a place.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { joinParts, publicPlace, type Place } from "../core/place.js";
 import type { Lang } from "../shared/types.js";
+import { saveJson } from "./files.js";
 import { DATA_DIR } from "./store.js";
 import { createThrottle } from "./throttle.js";
 
@@ -48,7 +49,7 @@ export function formatPlace(result: { name?: string; category?: string; address?
   // "quarter" is the one people use ("Vieux Nice", whose suburb is "Carabacel")
   const district = a.quarter ?? a.suburb ?? a.neighbourhood ?? a.city_district;
   const city = a.city ?? a.town ?? a.village ?? a.municipality ?? a.state;
-  // "Place de la Canourgue" is a place to name; "Rue Cachée" stays apart, in `road`
+  // "Place des Vosges" is a place to name; "Rue Cachée" stays apart, in `road`
   const square = publicPlace(a.road);
   const name = joinParts([result.name, square, district, city, a.country]);
   if (!name) return null;
@@ -85,8 +86,7 @@ async function placeFor(lat: number, lon: number, lang: Lang): Promise<Place | n
       return body.error ? null : formatPlace(body);
     });
     store[key] = place;
-    await mkdir(DATA_DIR, { recursive: true });
-    await writeFile(FILE, JSON.stringify(store, null, 2));
+    await saveJson(FILE, store);
     return place;
   } catch {
     return null; // offline, slow or refused: caption without a place, and try again next time

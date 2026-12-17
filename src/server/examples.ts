@@ -1,10 +1,11 @@
 // Style examples: captions the user rewrote on the review screen, kept in
 // ~/.captionist/style-examples.json (next to the drafts) and sent with later prompts
 // so Claude imitates the user's voice. The 10 most recent are kept.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captionOnly } from "../shared/lines.js";
 import { DEFAULT_TONES, type DraftDto, type Lang, type StyleExample, type Tone } from "../shared/types.js";
+import { saveJson } from "./files.js";
 import { DATA_DIR } from "./store.js";
 
 const FILE = join(DATA_DIR, "style-examples.json");
@@ -25,10 +26,7 @@ export async function loadExamples(): Promise<void> {
 }
 
 function persist(): Promise<void> {
-  const run = queue.then(async () => {
-    await mkdir(DATA_DIR, { recursive: true });
-    await writeFile(FILE, JSON.stringify(examples, null, 2));
-  });
+  const run = queue.then(() => saveJson(FILE, examples));
   queue = run.catch(() => undefined);
   return run;
 }

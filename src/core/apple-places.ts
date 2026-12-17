@@ -1,7 +1,7 @@
 // The place Photos shows for each photo ("Palace of the Popes, …, Avignon, France"), which Apple has already
 // worked out from the GPS position. It is an archived object in the library database. The exact address is in
 // there too: only the name of the place, the neighbourhood and the city are kept, never the street (except a
-// public place: "Place de la Canourgue", without the number).
+// public place: "Place des Vosges", without the number).
 import type { DatabaseSync } from "node:sqlite";
 import { unarchive } from "./bplist.js";
 import { columnsOf, openPhotosDatabase, uuidOf } from "./photos-db.js";

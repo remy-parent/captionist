@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import { relative } from "node:path";
 import { Hono } from "hono";
 import { DIST, HOST, PORT } from "./config.js";
+import { removeStaleWorkDirs } from "../core/workdir.js";
 import { errMsg } from "../shared/errors.js";
 import { loadExamples } from "./examples.js";
 import { loadProfile } from "./profile.js";
@@ -17,7 +18,7 @@ import { lineRoutes } from "./routes/lines.js";
 import { selectionRoutes } from "./routes/selection.js";
 import { apiGuard } from "./security.js";
 import { currentSession } from "./session.js";
-import { loadDrafts } from "./store.js";
+import { loadDrafts, protectData } from "./store.js";
 
 const app = new Hono();
 app.use("/api/*", apiGuard);
@@ -33,6 +34,8 @@ const distRoot = relative(process.cwd(), DIST) || ".";
 app.use("/*", serveStatic({ root: distRoot }));
 app.get("*", serveStatic({ root: distRoot, rewriteRequestPath: () => "/index.html" }));
 
+await protectData();
+await removeStaleWorkDirs();
 await loadDrafts();
 await loadExamples();
 await loadProfile();
@@ -44,7 +47,8 @@ serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
   if (process.platform === "darwin" && !process.env.CAPTIONIST_NO_OPEN && existsSync(DIST)) execFile("open", [url]);
 });
 
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
+// SIGHUP: the terminal window was closed
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(signal, () => {
     const dir = currentSession()?.dir;
     const done = dir ? rm(dir, { recursive: true, force: true }) : Promise.resolve();

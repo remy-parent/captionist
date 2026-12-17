@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { stripMetadata } from "./jpeg.js";
 import { exportRendered, type PhotoRef } from "./photos.js";
 
 const execFileAsync = promisify(execFile);
@@ -11,7 +12,7 @@ export type PreparedImage = { fullPath: string; thumbPath: string | null };
 /**
  * Exports the photo from Photos (rendered JPEG) into workDir/<index>/, then
  * resizes it with sips (bundled with macOS): 1568px max for Claude,
- * 480px for the UI thumbnail.
+ * 480px for the UI thumbnail. The one for Claude has no metadata (position, date, camera).
  */
 export async function prepareImage(
   ref: PhotoRef,
@@ -30,6 +31,7 @@ export async function prepareImage(
 
   const fullPath = join(dir, "full.jpg");
   await execFileAsync("sips", ["-Z", "1568", "-s", "format", "jpeg", source, "--out", fullPath]);
+  await writeFile(fullPath, stripMetadata(await readFile(fullPath)));
 
   let thumbPath: string | null = null;
   if (withThumb) {

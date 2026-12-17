@@ -10,7 +10,7 @@ const HOUSE_NUMBER = /^\d+[^\s,]*,?\s+(?:(?:bis|ter|quater|[a-z])\s+)?/i;
 /** Street names that are places people go to, not just addresses. */
 const PUBLIC_PLACE = /^(?:place|parc|jardins?|quai|pont|esplanade|square|promenade|parvis|cours|port|plage)\s/i;
 
-/** "2 Place de la Canourgue" → "Place de la Canourgue". Undefined for an ordinary street. Never a house number. */
+/** "2 Place des Vosges" → "Place des Vosges". Undefined for an ordinary street. Never a house number. */
 export function publicPlace(street: string | undefined): string | undefined {
   const name = street?.trim().replace(HOUSE_NUMBER, "").split(",")[0]?.trim();
   return name && PUBLIC_PLACE.test(name) ? name : undefined;

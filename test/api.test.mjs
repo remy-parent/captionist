@@ -1,7 +1,7 @@
 // Integration tests for the local API: real server process, fake `osascript`/`sips`, fake Anthropic.
 // Run with `npm test`. They cover the Node side only; the JXA layer needs a real Mac (see README).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -20,6 +20,7 @@ let base;
 let mock;
 let child;
 let tmp;
+let stale; // export folder of a process that no longer runs
 let setLog;
 let serverOutput = "";
 // A draft from before the lines were part of the caption text, with the photo's position in its link
@@ -50,7 +51,7 @@ function startFakeNominatim() {
     43.5513: { category: "highway", name: "Boulevard de la Croisette", address: { road: "Boulevard de la Croisette", quarter: "La Croisette", suburb: "La Lepre", city: "Cannes", country: "France" } },
     43.6954: { category: "tourism", name: "Cascade du château", address: { road: "Rue Cachée", quarter: "Vieux Nice", suburb: "Carabacel", city: "Nice", country: "France" } },
     48.858: { category: "tourism", name: "Tour Saint-Jacques", address: { quarter: "Quartier Saint-Merri", city: "Paris", country: "France" } },
-    43.61: { category: "place", name: "", address: { house_number: "2", road: "Place de la Canourgue", suburb: "Centre", city: "Montpellier", country: "France" } },
+    44.21: { category: "place", name: "", address: { house_number: "2", road: "Place des Exemples", suburb: "Centre", city: "Dijon", country: "France" } },
     43.52: { category: "boundary", name: "Aix-en-Provence", address: { city: "Aix-en-Provence", country: "France" } },
     45.1885: { name: "Bastille", address: { city: "Grenoble", country: "France" } },
   };
@@ -102,7 +103,7 @@ function startFakeWikipedia() {
     "fr:Guernica (Picasso)": { ns: 0, title: "Guernica (Picasso)", extract: "Guernica est une peinture de Pablo Picasso." },
     "fr:Les Nymphéas": { ns: 0, title: "Les Nymphéas", extract: "Les Nymphéas sont une série de tableaux (peinture à l'huile) de Claude Monet." },
     "fr:Le Baiser": { ns: 0, title: "Le Baiser", extract: "Le Baiser est une sculpture d'Auguste Rodin." },
-    "fr:Étienne d'Antoine": { ns: 0, title: "Étienne Dantoine", extract: "Étienne Dantoine est un sculpteur français." },
+    "fr:Jean d'Exemple": { ns: 0, title: "Jean Dexemple", extract: "Jean Dexemple est un sculpteur français." },
     "fr:Jean Homonyme": { ns: 0, title: "Jean Homonyme", extract: "Jean Homonyme est un footballeur français." },
     "en:Balloon Girl": { ns: 0, title: "Girl with Balloon", extract: "Girl with Balloon is a series of murals by Banksy." },
     "fr:Socca": { ns: 0, title: "Socca" },
@@ -141,7 +142,7 @@ function startFakeWikidata() {
   const claims = (o) => Object.fromEntries(Object.entries(o).map(([k, value]) => [k, [{ mainsnak: { datavalue: { value } } }]]));
   const at = (latitude, longitude) => ({ latitude, longitude });
   const items = {
-    Q1: { name: "fontaine des Licornes", claims: claims({ P625: at(43.6121, 3.8748), P380: "PA00103540", P373: "Fontaine des Licornes (Montpellier)" }) },
+    Q1: { name: "fontaine des Dragons", claims: claims({ P625: at(44.2121, 4.3348), P380: "PA00000001", P373: "Fontaine des Dragons (Dijon)" }) },
     Q2: { name: "Cascade du château", claims: claims({ P625: at(43.6955, 7.28), P373: "Cascade du château (Nice)" }) },
     Q3: { name: "Sphère Bleue", claims: claims({ P170: { id: "Q9" } }) },
     Q4: { name: "Tour Bellanda", claims: claims({ P625: at(43.695, 7.279) }), sitelinks: { frwiki: { title: "Tour Bellanda (Nice)" } } },
@@ -179,7 +180,7 @@ const PHOTOS_PLACES = {
   A10: [photosPlace({ poi: "3 Rue Voisine", street: "1 Rue Cachée", city: "Lyon" }), 1],
   A9: [photosPlace({ country: "Atlantic Ocean" }), 1],
   // Photos gives the square both as the street and as the named place
-  B1: [photosPlace({ poi: "Place de la Canourgue", street: "Place de la Canourgue", city: "Montpellier" }), 1],
+  B1: [photosPlace({ poi: "Place des Exemples", street: "Place des Exemples", city: "Dijon" }), 1],
   B2: [photosPlace({ district: "Centre", street: "12 bis Quai des Essais", city: "Lyon" }), 1],
   B3: [photosPlace({ poi: "3 Place du 8 Mai 1945", street: "3 Place du 8 Mai 1945", city: "Lyon" }), 1],
   B4: [photosPlace({ poi: "Place Privée", street: "4 Place Privée", city: "Lyon", home: true }), 1],
@@ -247,8 +248,14 @@ before(async () => {
   makeFakePhotosLibrary(library);
   fs.writeFileSync(path.join(tmp, "drafts.json"), JSON.stringify({ [OLD_DRAFT.id]: OLD_DRAFT }));
   // An answer cached before public places were kept
-  const oldPlace = { name: "Centre, Montpellier, France", spot: "Centre, Montpellier", city: "Montpellier", road: "Place de la Canourgue" };
-  fs.writeFileSync(path.join(tmp, "places.json"), JSON.stringify({ "43.6100,3.8700,fr": oldPlace }));
+  const oldPlace = { name: "Centre, Dijon, France", spot: "Centre, Dijon", city: "Dijon", road: "Place des Exemples" };
+  fs.writeFileSync(path.join(tmp, "places.json"), JSON.stringify({ "44.2100,4.3300,fr": oldPlace }));
+  // As earlier versions left them: readable by other accounts
+  for (const name of ["drafts.json", "places.json"]) fs.chmodSync(path.join(tmp, name), 0o644);
+  // Exports left by a process that crashed, and those of one that still runs (this one)
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  for (const pid of [gone, process.pid]) fs.mkdirSync(path.join(tmp, `captionist-${pid}-abc123`, "0"), { recursive: true });
+  stale = path.join(tmp, `captionist-${gone}-abc123`);
   mock = await startMockAnthropic();
   geo = await startFakeNominatim();
   near = await startFakePhoton();
@@ -261,6 +268,7 @@ before(async () => {
     env: {
       ...process.env,
       PATH: `${path.join(root, "test/fixtures/bin")}${path.delimiter}${process.env.PATH}`,
+      TMPDIR: tmp,
       PORT: String(port),
       CAPTIONIST_NO_OPEN: "1",
       CAPTIONIST_TEST_SETLOG: setLog,
@@ -331,6 +339,24 @@ describe("security", () => {
   });
 });
 
+describe("private data", () => {
+  const modeOf = (file) => (fs.statSync(file).mode & 0o777).toString(8);
+
+  it("makes local files readable by this account only, including old ones", async () => {
+    for (const name of ["drafts.json", "places.json"]) assert.equal(modeOf(path.join(tmp, name)), "600", name);
+    const url = `${base}/api/profile`;
+    const { profile } = await (await fetch(url)).json();
+    const saved = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(profile) });
+    assert.equal(saved.status, 200);
+    assert.equal(modeOf(path.join(tmp, "profile.json")), "600");
+  });
+
+  it("deletes the photos left by a crash, not those of a running process", () => {
+    assert.equal(fs.existsSync(stale), false);
+    assert.equal(fs.existsSync(path.join(tmp, `captionist-${process.pid}-abc123`)), true);
+  });
+});
+
 describe("draft → review → commit workflow", () => {
   it("reports the API key and starts with no session", async () => {
     assert.equal((await getJson("/api/config")).hasApiKey, true);
@@ -373,6 +399,22 @@ describe("draft → review → commit workflow", () => {
     assert.equal(thumb.status, 200);
     assert.equal(thumb.headers.get("content-type"), "image/jpeg");
     assert.equal((await fetch(`${base}/api/thumb/unknown/0`)).status, 404);
+  });
+
+  it("sends the picture without its position, date, camera or anything else hidden in the file", async () => {
+    const exported = fs.readdirSync(tmp).filter((n) => /^captionist-\d+-/.test(n)).map((n) => path.join(tmp, n, "0", "photo.jpeg")).find((f) => fs.existsSync(f));
+    const secrets = ["SECRET-GPS", "SECRET-XMP", "SECRET-IPTC", "SECRET-COMMENT", "SECRET-MPF", "SECRET-AFTER"];
+    const original = fs.readFileSync(exported, "latin1");
+    assert.ok(secrets.every((x) => original.includes(x)), "the export has them");
+    const before = mock.calls.length;
+    await generate({ ids: [photos[0].id], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {} });
+    const { image, text } = mock.calls[before];
+    const sent = Buffer.from(image, "base64").toString("latin1");
+    assert.ok(!sent.includes("SECRET"), "nothing hidden is sent");
+    assert.ok(!text.includes("38.72"));
+    assert.ok(sent.startsWith("\xff\xd8\xff\xe0") && sent.endsWith("\xff\xd9"), "still a JPEG");
+    assert.ok(sent.includes("ICC_PROFILE"), "colours kept");
+    assert.ok(sent.includes("Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06"), "orientation kept, so the photo isn't sideways");
   });
 
   it("streams drafts over SSE and builds the prompt from context + metadata", async () => {
@@ -863,8 +905,8 @@ describe("draft → review → commit workflow", () => {
       }
 
       // Only someone else
-      const other = await ask(["Mélanie"]);
-      assert.match(other.text, /^Personnes sur la photo : Mélanie$/m);
+      const other = await ask(["Zélie"]);
+      assert.match(other.text, /^Personnes sur la photo : Zélie$/m);
       assert.match(other.system, /Le propriétaire n'est pas sur la photo : les personnes présentes sont celles indiquées/);
       assert.match(other.system, BEHIND);
       assert.doesNotMatch(other.system, FIRST_PERSON);
@@ -884,7 +926,7 @@ describe("draft → review → commit workflow", () => {
       const me = await ask(["Remy"], { lang: "en" });
       assert.match(me.text, /^People in the photo : Remy \(the owner: "me"\)$/m);
       assert.match(me.system, /in the first person \(I, we, me\)[^]*The owner is in the photo: Remy\./);
-      const en = await ask(["Mélanie"], { lang: "en" });
+      const en = await ask(["Zélie"], { lang: "en" });
       assert.match(en.system, /The owner is not in the photo.*Never write as if the owner were in the picture.*the person behind the camera/);
       assert.doesNotMatch(en.system, /first person|Me, in sunglasses/);
       assert.match((await ask([], { lang: "en" })).system, /if someone can be seen, don't assume it is the owner/);
@@ -956,7 +998,7 @@ describe("draft → review → commit workflow", () => {
       const before = mock.calls.length;
       const events = await generate({
         ids: [P1], globalContext: "", includeMeta: false, style: "short", lang: "fr", tones: ["funny"], perPhoto: {},
-        perPhotoPeople: { [P1]: ["Remy", "Julie", "Gilles Dupont"] }, ...extra,
+        perPhotoPeople: { [P1]: ["Remy", "Julie", "Basile Dupont"] }, ...extra,
       });
       assert.equal(mock.queue.length, 0, "every scripted answer is used");
       return { ...events[0], calls: mock.calls.length - before, sent: mock.calls.at(-1) };
@@ -979,7 +1021,7 @@ describe("draft → review → commit workflow", () => {
     it("unchecked by default: names are sent as context, with the rule not to mention anyone", async () => {
       // Nothing in the prompt may invite Claude to write about the people, or about the owner as one of them
       const INVITES = /utilise-le plutôt que le prénom|par leur prénom|parle donc d'elles|Moi, avec|première personne/;
-      for (const names of [["Remy", "Julie", "Gilles Dupont"], ["Julie"], []]) {
+      for (const names of [["Remy", "Julie", "Basile Dupont"], ["Julie"], []]) {
         const { draft, sent, calls } = await gen(["Une licorne, bien visible"], { perPhotoPeople: { [P1]: names }, tones: ["obvious"] });
         assert.deepEqual([draft.names, calls], [false, 1]);
         assert.match(sent.system, NEVER);
@@ -988,16 +1030,16 @@ describe("draft → review → commit workflow", () => {
         assert.doesNotMatch(sent.system, INVITES);
       }
       const { sent } = await gen(["Une licorne"]);
-      assert.match(sent.text, /^Personnes sur la photo : Remy \(c'est le propriétaire : « moi »\), Julie \(« ma sœur » pour le propriétaire\), Gilles Dupont$/m);
+      assert.match(sent.text, /^Personnes sur la photo : Remy \(c'est le propriétaire : « moi »\), Julie \(« ma sœur » pour le propriétaire\), Basile Dupont$/m);
       const en = (await gen(["A unicorn"], { lang: "en", tones: ["obvious"] })).sent.system;
       assert.match(en, /^The caption must not mention that there are people in the photo\..*no "me" in the picture/m);
       assert.doesNotMatch(en, /rather than the name|by name or relation|Me, in sunglasses|first person/);
     });
 
     it("unchecked: a caption with a listed name or relation is asked for again, then refused", async () => {
-      const ok = await gen(["Remy, Julie et Gilles. Devant la mer.", "La mer, rien que la mer"]);
+      const ok = await gen(["Remy, Julie et Basile. Devant la mer.", "La mer, rien que la mer"]);
       assert.deepEqual([ok.calls, ok.draft.caption], [2, "La mer, rien que la mer"]);
-      const ko = await gen(["GILLES, encore", "Ma sœur devant la mer"]);
+      const ko = await gen(["BASILE, encore", "Ma sœur devant la mer"]);
       assert.deepEqual([ko.calls, ko.type, ko.message], [2, "error", "the caption mentioned someone (ma sœur), even after a retry"]);
       assert.equal(draftOf((await getJson("/api/photos")).photos, P1).caption, "La mer, rien que la mer", "the earlier caption stays");
     });
@@ -1008,8 +1050,8 @@ describe("draft → review → commit workflow", () => {
     });
 
     it("checked: names may be woven into the sentence, and the choice is stored", async () => {
-      const { draft, sent, calls } = await gen(["Quand Julie et Gilles choisissent la plage"], { perPhotoNames: { [P1]: true } });
-      assert.deepEqual([calls, draft.names, draft.caption], [1, true, "Quand Julie et Gilles choisissent la plage"]);
+      const { draft, sent, calls } = await gen(["Quand Julie et Basile choisissent la plage"], { perPhotoNames: { [P1]: true } });
+      assert.deepEqual([calls, draft.names, draft.caption], [1, true, "Quand Julie et Basile choisissent la plage"]);
       assert.match(sent.system, MAY);
       assert.doesNotMatch(sent.system, NEVER);
       assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[P1].names, true);
@@ -1209,7 +1251,7 @@ describe("draft → review → commit workflow", () => {
     });
 
     it("keeps a public place given as the street, without its number; never at home", async () => {
-      const expected = { B1: "Place de la Canourgue, Montpellier", B2: "Quai des Essais, Lyon", B3: "Place du 8 Mai 1945, Lyon", B4: "Lyon", B5: "Lyon" };
+      const expected = { B1: "Place des Exemples, Dijon", B2: "Quai des Essais, Lyon", B3: "Place du 8 Mai 1945, Lyon", B4: "Lyon", B5: "Lyon" };
       for (const [uuid, text] of Object.entries(expected)) {
         const { place, draft, asked, call } = await gen(uuid);
         assert.deepEqual([place.text, place.on, asked], [text, false, 0], uuid);
@@ -1390,10 +1432,10 @@ describe("draft → review → commit workflow", () => {
 
   describe("landmarks nearby (OpenStreetMap, through Photon)", () => {
     const id = (uuid) => `${uuid}/L0/001`;
-    const SQUARE = { lat: 43.612, lon: 3.8748 };
+    const SQUARE = { lat: 44.212, lon: 4.3348 };
     const LIST =
       "Lieux connus à proximité, du plus proche au plus éloigné (pas forcément sur la photo) : " +
-      "Fontaine des Licornes (œuvre d'art, fontaine, 4 m) ; Musée Un (musée, 22 m) ; Parc Deux (parc, 33 m) ; Monument Trois (monument, 44 m) ; Vue Quatre (point de vue, 55 m) ; Pont Proche (pont, 197 m)";
+      "Fontaine des Dragons (œuvre d'art, fontaine, 4 m) ; Musée Un (musée, 22 m) ; Parc Deux (parc, 33 m) ; Monument Trois (monument, 44 m) ; Vue Quatre (point de vue, 55 m) ; Pont Proche (pont, 197 m)";
     const load = async (list) => {
       fs.writeFileSync(
         path.join(tmp, "selection.json"),
@@ -1409,58 +1451,58 @@ describe("draft → review → commit workflow", () => {
     };
 
     before(async () => {
-      near.places["43.6120,3.8748"] = [
-        ["Trop Loin", "tourism=attraction", 43.613072, 3.8748],
-        ["Pont Proche", "man_made=bridge", 43.613772, 3.8748],
-        ["Pont Trop Loin", "man_made=bridge", 43.615772, 3.8748],
-        ["Cinquième", "leisure=garden", 43.6126, 3.8748],
-        ["Vue Quatre", "tourism=viewpoint", 43.612495, 3.8748],
-        ["Monument Trois", "historic=memorial", 43.612396, 3.8748],
-        ["Parc Deux", "leisure=park", 43.612297, 3.8748],
-        ["Musée  Un", "tourism=museum", 43.612198, 3.8748],
-        ["Hôtel Privé", "tourism=hotel", 43.612002, 3.8748],
-        ["Immeuble Privé", "historic=building", 43.612002, 3.8748],
-        ["Fontaine des Licornes", "tourism=artwork", 43.611964, 3.8748],
-        ["Fontaine Des Licornes", "amenity=fountain", 43.611964, 3.8748],
+      near.places["44.2120,4.3348"] = [
+        ["Trop Loin", "tourism=attraction", 44.213072, 4.3348],
+        ["Pont Proche", "man_made=bridge", 44.213772, 4.3348],
+        ["Pont Trop Loin", "man_made=bridge", 44.215772, 4.3348],
+        ["Cinquième", "leisure=garden", 44.2126, 4.3348],
+        ["Vue Quatre", "tourism=viewpoint", 44.212495, 4.3348],
+        ["Monument Trois", "historic=memorial", 44.212396, 4.3348],
+        ["Parc Deux", "leisure=park", 44.212297, 4.3348],
+        ["Musée  Un", "tourism=museum", 44.212198, 4.3348],
+        ["Hôtel Privé", "tourism=hotel", 44.212002, 4.3348],
+        ["Immeuble Privé", "historic=building", 44.212002, 4.3348],
+        ["Fontaine des Dragons", "tourism=artwork", 44.211964, 4.3348],
+        ["Fontaine Des Dragons", "amenity=fountain", 44.211964, 4.3348],
       ];
-      await load([["B1", SQUARE], ["B4", { lat: 43.7, lon: 4 }], ["N9", null], ["N8", { lat: 43.61, lon: 3.9 }], ["N7", { lat: 43.1, lon: 3.1 }], ["N6", { lat: 43.2, lon: 3.2 }]]);
+      await load([["B1", SQUARE], ["B4", { lat: 43.7, lon: 4 }], ["N9", null], ["N8", { lat: 44.21, lon: 3.9 }], ["N7", { lat: 43.1, lon: 3.1 }], ["N6", { lat: 43.2, lon: 3.2 }]]);
     });
     after(() => fs.rmSync(path.join(tmp, "selection.json"), { force: true }));
 
     it("sends Claude the 5 closest, and proposes the one it recognizes, checked", async () => {
-      const { place, requests, call } = await gen("B1", { landmark_name: "Fontaine des Licornes", landmark_city: "Montpellier" });
+      const { place, requests, call } = await gen("B1", { landmark_name: "Fontaine des Dragons", landmark_city: "Dijon" });
       assert.ok(call.text.split("\n").includes(LIST), call.text);
-      assert.match(call.text, /^Lieu d'après Photos .* : Place de la Canourgue, Montpellier, France$/m);
+      assert.match(call.text, /^Lieu d'après Photos .* : Place des Exemples, Dijon, France$/m);
       assert.match(call.system, /que si l'image le montre clairement/);
       assert.match(call.system, /Être le plus proche ne suffit pas/);
-      assert.deepEqual([place.text, place.on], ["Fontaine des Licornes", true]);
-      assert.match(place.url, /query=Fontaine%20des%20Licornes%2C%20Montpellier$/);
+      assert.deepEqual([place.text, place.on], ["Fontaine des Dragons", true]);
+      assert.match(place.url, /query=Fontaine%20des%20Dragons%2C%20Dijon$/);
       assert.deepEqual(requests.map((q) => [q.params.get("radius"), q.params.getAll("osm_tag").includes("man_made:bridge")]), [["0.1", false], ["0.3", true]], "bridges from farther away");
       const [{ path: asked, params, ua }] = requests;
-      assert.deepEqual([asked, params.get("lat"), params.get("lon"), params.get("radius"), params.get("lang")], ["/reverse", "43.6120", "3.8748", "0.1", "fr"], "position rounded to ~10 m");
+      assert.deepEqual([asked, params.get("lat"), params.get("lon"), params.get("radius"), params.get("lang")], ["/reverse", "44.2120", "4.3348", "0.1", "fr"], "position rounded to ~10 m");
       assert.ok(params.getAll("osm_tag").includes("amenity:fountain") && !params.getAll("osm_tag").some((t) => /hotel|building/.test(t)));
       assert.equal(ua, "Captionist/0.1");
     });
 
     it("falls back to the square, unchecked, when Claude isn't sure; answers are cached", async () => {
       const { place, requests, call } = await gen("B1");
-      assert.deepEqual([place.text, place.on, requests.length], ["Place de la Canourgue, Montpellier", false, 0]);
+      assert.deepEqual([place.text, place.on, requests.length], ["Place des Exemples, Dijon", false, 0]);
       assert.ok(call.text.includes(LIST));
-      assert.ok(JSON.parse(fs.readFileSync(path.join(tmp, "landmarks.json"), "utf8"))["43.6120,3.8748,fr"]);
+      assert.ok(JSON.parse(fs.readFileSync(path.join(tmp, "landmarks.json"), "utf8"))["44.2120,4.3348,fr"]);
     });
 
     it("is written in English for an English caption", async () => {
       const { call } = await gen("B1", {}, { lang: "en" });
-      assert.match(call.text, /^Landmarks nearby, closest first \(not necessarily in the photo\) : Fontaine des Licornes \(artwork, fountain, 4 m\) ;/m);
+      assert.match(call.text, /^Landmarks nearby, closest first \(not necessarily in the photo\) : Fontaine des Dragons \(artwork, fountain, 4 m\) ;/m);
       assert.match(call.system, /Being the closest is not enough/);
     });
 
     it("↻ on 📍 gets them too", async () => {
       await gen("B1");
-      mock.queue.push(reply(JSON.stringify({ landmark_name: "Fontaine des Licornes", landmark_city: "Montpellier" })));
+      mock.queue.push(reply(JSON.stringify({ landmark_name: "Fontaine des Dragons", landmark_city: "Dijon" })));
       const { draft } = await postJson("/api/line", { id: id("B1"), index: 0, includeMeta: true, globalContext: "" });
       assert.ok(mock.calls.at(-1).text.includes(LIST));
-      assert.equal(draft.lines[0].text, "Fontaine des Licornes");
+      assert.equal(draft.lines[0].text, "Fontaine des Dragons");
     });
 
     it("asks nothing at home, without metadata or a position, or for a place typed by the owner", async () => {
@@ -1491,11 +1533,11 @@ describe("draft → review → commit workflow", () => {
 
     it("OpenStreetMap's nearest street also gives the public place, and an older cached answer is asked again", async () => {
       const file = path.join(tmp, "places.json");
-      await load([["N5", { lat: 43.61, lon: 3.87 }]]);
+      await load([["N5", { lat: 44.21, lon: 4.33 }]]);
       const { place, call } = await gen("N5");
-      assert.deepEqual([place.text, place.on], ["Place de la Canourgue, Montpellier", false]);
+      assert.deepEqual([place.text, place.on], ["Place des Exemples, Dijon", false]);
       assert.ok(!/Rue la plus proche|\b2\b Place/.test(call.text));
-      assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))["43.6100,3.8700,fr"].road, undefined);
+      assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))["44.2100,4.3300,fr"].road, undefined);
     });
   });
 
@@ -1911,10 +1953,10 @@ describe("draft → review → commit workflow", () => {
     });
 
     describe("🎨 artwork", () => {
-      const ART1 = "LA/L0/001"; // next to the Fontaine des Licornes
+      const ART1 = "LA/L0/001"; // next to the Fontaine des Dragons
       const ART2 = "LB/L0/001"; // no position
       const ART3 = "LC/L0/001"; // Nice
-      const FOUNTAIN = "https://pop.culture.gouv.fr/notice/merimee/PA00103540";
+      const FOUNTAIN = "https://pop.culture.gouv.fr/notice/merimee/PA00000001";
       const call = async (route, id, extra, ...answers) => {
         mock.queue.push(...answers.map((a) => reply(JSON.stringify(a))));
         const before = mock.calls.length;
@@ -1929,7 +1971,7 @@ describe("draft → review → commit workflow", () => {
       before(async () => {
         const photo = (id, location) => ({ id, filename: `${id.slice(0, 2)}.HEIC`, description: null, date: null, location });
         const all = JSON.parse(fs.readFileSync(path.join(tmp, "selection.json"), "utf8"));
-        fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([...all, photo(ART1, { lat: 43.612, lon: 3.8748 }), photo(ART2, null), photo(ART3, { lat: 43.69541, lon: 7.27981 })]));
+        fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([...all, photo(ART1, { lat: 44.212, lon: 4.3348 }), photo(ART2, null), photo(ART3, { lat: 43.69541, lon: 7.27981 })]));
         assert.equal((await fetch(base + "/api/selection", post({}))).status, 200);
       });
 
@@ -1945,7 +1987,7 @@ describe("draft → review → commit workflow", () => {
         const { system, format, text: sent } = mock.calls.at(-1);
         assert.match(system, /Les œuvres d'art ou musées proches listés dans le message sont des indices, pas des preuves/);
         assert.match(system, /Ne devine jamais un titre ni un artiste/);
-        assert.match(sent, /Fontaine des Licornes \(œuvre d'art, fontaine, 4 m\)/);
+        assert.match(sent, /Fontaine des Dragons \(œuvre d'art, fontaine, 4 m\)/);
         assert.ok(["art_title", "art_artist", "art_wiki"].every((f) => format.schema.required.includes(f)));
         assert.equal((await draft(ART1)).lines[ART].text, "", "not sure: empty");
         await gen(ART1, {}, { lang: "en" });
@@ -1959,16 +2001,16 @@ describe("draft → review → commit workflow", () => {
       });
 
       it("no article: another site, if it is the same artwork (its artist, or the same spot)", async () => {
-        const fountain = { art_title: "Fontaine des Licornes", art_artist: "Étienne d'Antoine" };
+        const fountain = { art_title: "Fontaine des Dragons", art_artist: "Jean d'Exemple" };
         assert.equal((await art(fountain, ART1)).url, FOUNTAIN);
-        assert.ok(!JSON.stringify(data.requests).includes("43.6"), "the position isn't sent");
+        assert.ok(!JSON.stringify(data.requests).includes("44.2"), "the position isn't sent");
         assert.equal((await art({ art_title: "Sphère Bleue", art_artist: "Anna Exemple" })).url, "https://www.wikidata.org/wiki/Q3");
         assert.equal((await art({ art_title: "Sphère Bleue", art_artist: "Paul Autre" })).url, undefined);
       });
 
       it("then the artist's article, if it is an artist; otherwise no link", async () => {
-        const fountain = { art_title: "Fontaine des Licornes", art_artist: "Étienne d'Antoine" };
-        assert.equal((await art(fountain)).url, "https://fr.wikipedia.org/wiki/%C3%89tienne_Dantoine", "no position to tell which fountain");
+        const fountain = { art_title: "Fontaine des Dragons", art_artist: "Jean d'Exemple" };
+        assert.equal((await art(fountain)).url, "https://fr.wikipedia.org/wiki/Jean_Dexemple", "no position to tell which fountain");
         const line = await art({ art_title: "Œuvre Inconnue", art_artist: "Jean Homonyme" });
         assert.deepEqual([line.text, line.url, line.on], ["Œuvre Inconnue, Jean Homonyme", undefined, true]);
         assert.match((await draft(ART2)).caption, /^🎨 Œuvre Inconnue, Jean Homonyme$/m);
@@ -2024,9 +2066,9 @@ describe("draft → review → commit workflow", () => {
         const lines = await gen(ART3, { landmark_name: "Cascade du château", landmark_city: "Nice" });
         assert.equal(text(lines).at(-1), "📜 Cascade du château : https://commons.wikimedia.org/wiki/Category:Cascade_du_ch%C3%A2teau_(Nice)");
         assert.equal((await gen(ART3, { landmark_name: "Tour Bellanda", landmark_city: "Nice" })).at(-1).url, "https://fr.wikipedia.org/wiki/Tour_Bellanda_(Nice)", "an article under another title");
-        const both = await gen(ART1, { landmark_name: "Fontaine des Licornes", landmark_city: "Montpellier", art_title: "Fontaine des Licornes" });
+        const both = await gen(ART1, { landmark_name: "Fontaine des Dragons", landmark_city: "Dijon", art_title: "Fontaine des Dragons" });
         assert.deepEqual(both.map((l) => l.kind), ["place", "art"]);
-        const typed = await edit(ART1, "Fontaine des Licornes", { index: PLACE });
+        const typed = await edit(ART1, "Fontaine des Dragons", { index: PLACE });
         assert.equal(typed.draft.lines[WIKI].url, FOUNTAIN);
         await edit(ART1, "", { index: PLACE });
       });

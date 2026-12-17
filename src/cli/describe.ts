@@ -1,14 +1,14 @@
 // Headless CLI: captions the photos selected in Photos and writes the captions directly.
 // To review before writing, use the UI (`npm start`).
 import Anthropic from "@anthropic-ai/sdk";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DEFAULT_MODEL, describeImage } from "../core/claude.js";
 import { prepareImage } from "../core/images.js";
 import { getSelection, setDescription } from "../core/photos.js";
 import { mapPool } from "../core/pool.js";
+import { createWorkDir } from "../core/workdir.js";
 import { normalizeTones, TONES, type Lang, type Style } from "../shared/types.js";
 
 const { values: opts } = parseArgs({
@@ -64,7 +64,7 @@ async function main(): Promise<void> {
   if (todo.length === 0) return;
 
   const client = new Anthropic();
-  const workDir = await mkdtemp(join(tmpdir(), "captionist-"));
+  const workDir = await createWorkDir();
   let failed = 0;
 
   try {

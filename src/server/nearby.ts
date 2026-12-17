@@ -2,12 +2,13 @@
 // (https://photon.komoot.io: free, no API key, fair use). Claude gets the closest ones and picks one only if the
 // image shows it. The position sent is rounded to ~10 m; nothing is sent for a photo taken at home.
 // Results are cached in ~/.captionist/landmarks.json. Errors are not cached and never block a caption.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { NearbyKind, NearbyPlace, Place } from "../core/place.js";
 import { normWords } from "../shared/lines.js";
 import type { Lang } from "../shared/types.js";
 import { USER_AGENT } from "./places.js";
+import { saveJson } from "./files.js";
 import { DATA_DIR } from "./store.js";
 import { createThrottle } from "./throttle.js";
 
@@ -131,8 +132,7 @@ async function placesAround({ lat, lon }: Position, lang: Lang): Promise<Found[]
       const names = new Set(small.map((p) => normWords(p.name)));
       const big = (await ask(at, lang, BIG_RADIUS_M, BIG_KIND_OF)).filter((p) => !names.has(normWords(p.name)));
       store[key] = [...small, ...big.map((p): Found => ({ ...p, big: true }))];
-      await mkdir(DATA_DIR, { recursive: true });
-      await writeFile(FILE, JSON.stringify(store, null, 2));
+      await saveJson(FILE, store);
       return store[key];
     });
   })().finally(() => pending.delete(key));

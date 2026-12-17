@@ -6,10 +6,27 @@ import path from "node:path";
 
 const [cmd, id, arg] = process.argv.slice(5); // osascript -l JavaScript <script> <cmd> <id> <arg>
 // 1x1 JPEG
-const JPEG = Buffer.from(
+const PIXEL = Buffer.from(
   "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
   "base64",
 );
+// With the kind of hidden data real exports have. The Exif one also says the photo is rotated (orientation 6).
+const segment = (marker, text) => {
+  const data = Buffer.from(text, "latin1");
+  return Buffer.concat([Buffer.from([0xff, marker, (data.length + 2) >> 8, (data.length + 2) & 255]), data]);
+};
+const JPEG = Buffer.concat([
+  PIXEL.subarray(0, 20), // start and JFIF
+  segment(0xe1, "Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0SECRET-GPS"),
+  segment(0xe1, "http://ns.adobe.com/xap/1.0/\0SECRET-XMP"),
+  segment(0xe2, "ICC_PROFILE\0\x01\x01fake"),
+  segment(0xe2, "MPF\0SECRET-MPF"),
+  segment(0xed, "Photoshop 3.0\0SECRET-IPTC"),
+  segment(0xfe, "SECRET-COMMENT"),
+  PIXEL.subarray(20),
+  Buffer.from([0xff, 0xd9]),
+  Buffer.from("SECRET-AFTER"),
+]);
 
 // Tests can replace the selection by writing selection.json next to the set log
 const selectionFile = path.join(path.dirname(process.env.CAPTIONIST_TEST_SETLOG), "selection.json");

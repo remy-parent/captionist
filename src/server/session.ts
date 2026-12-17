@@ -1,10 +1,9 @@
 // Session: the Photos selection at the time "Load selection" was clicked.
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { prepareImage } from "../core/images.js";
 import { getSelection, type PhotoRef } from "../core/photos.js";
 import { mapPool } from "../core/pool.js";
+import { createWorkDir } from "../core/workdir.js";
 import { readPlaces } from "../core/apple-places.js";
 import { readPeople } from "../core/people.js";
 import { uuidOf } from "../core/photos-db.js";
@@ -77,7 +76,7 @@ export async function loadSelection(): Promise<void> {
       else people.placesMessage = found.message;
     }
     const previous = session;
-    const dir = await mkdtemp(join(tmpdir(), "captionist-"));
+    const dir = await createWorkDir();
     const photos = await mapPool(refs, CONCURRENCY, async (r, i): Promise<SessionPhoto> => {
       const ref = { ...r, people: byUuid[uuidOf(r.id)] ?? [], place: places[uuidOf(r.id)] ?? null };
       try {
