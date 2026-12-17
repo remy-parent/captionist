@@ -139,25 +139,6 @@ export function Section({ title, summary, open, onToggle, children }: { title: s
   );
 }
 
-/** The app's icon: a photo (sun and hill) with its caption below. Same drawing as the tab icon in index.html. */
-function Logo() {
-  return (
-    <svg className="logo" viewBox="0 0 32 32" aria-hidden="true">
-      <defs>
-        <linearGradient id="logo-brand" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#e11d48" />
-          <stop offset="0.55" stopColor="#c026d3" />
-          <stop offset="1" stopColor="#7c3aed" />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="8" fill="url(#logo-brand)" />
-      <circle cx="21.5" cy="9.5" r="2.5" fill="#fff" />
-      <path d="M6.5 18.5l5.7-7.2a1.5 1.5 0 0 1 2.3 0l5.7 7.2z" fill="#fff" />
-      <path d="M8 22.5h16M8 26h9" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 /** The slim bar at the top of every screen: the steps in the middle, the actions and the archive on the right. `step` is null in the archive. */
 export function Header({ step, onStep, onArchive, children }: { step: Step | null; onStep: (step: Step) => void; onArchive: () => void; children?: ReactNode }) {
   const steps: [Step, string][] = [
@@ -167,10 +148,7 @@ export function Header({ step, onStep, onArchive, children }: { step: Step | nul
   ];
   return (
     <header className="topbar">
-      <div className="brand">
-        <Logo />
-        <span className="brand-name">Captionist</span>
-      </div>
+      <div className="brand"><span className="brand-name">Captionist</span></div>
       <nav className="seg" aria-label="Steps">
         {steps.map(([s, label]) => (
           <button

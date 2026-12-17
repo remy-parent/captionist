@@ -111,8 +111,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   background: var(--toolbar); border-bottom: 1px solid var(--separator);
   -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
 }
-.brand { display: flex; align-items: center; gap: 9px; }
-.logo { flex: none; display: block; width: 30px; height: 30px; border-radius: 8px; box-shadow: 0 2px 8px rgba(192, 38, 211, 0.3); }
+.brand { display: flex; align-items: center; }
 .brand-name {
   font: 800 21px/1.25 ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   letter-spacing: -0.5px;
@@ -428,7 +427,7 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
 }
 @media (max-width: 720px) {
   .topbar { grid-template-columns: auto auto 1fr; gap: 8px; padding: 4px 16px; }
-  .brand-name, .wide-only { display: none; }
+  .wide-only { display: none; }
   .narrow-only { display: inline; }
   .topbar .seg-item { padding: 0 9px; }
   .layout { display: block; }
@@ -478,8 +477,8 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
   .card-focused { border-color: Highlight; }
   .seg-on, .tone-on { outline: 2px solid Highlight; }
 }
-/* No room left for the logo next to the steps and the actions */
-@media (max-width: 480px) {
+/* No room left for the name next to the steps and the actions */
+@media (max-width: 560px) {
   .topbar { grid-template-columns: auto 1fr; gap: 6px; padding: 4px 10px; }
   .topbar-right { gap: 4px; }
   .topbar .pill { padding: 0 12px; }
