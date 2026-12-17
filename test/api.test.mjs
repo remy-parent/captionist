@@ -35,6 +35,8 @@ const OLD_DRAFT = {
     { emoji: "🎬", text: "Un film", on: true },
   ],
 };
+// Written to Photos before the archive existed (the fake Photos exports nothing for P3…)
+const WRITTEN_DRAFT = { id: "P3-SEEN/L0/001", caption: "Déjà publiée", status: "written", updatedAt: "", writtenAt: "2026-01-02T10:00:00.000Z", place: "Dijon", lang: "fr", previousDescription: null };
 let photos; // from POST /api/selection
 let library; // fake Photos library folder
 let data; // fake Wikidata: { url, requests, fail }
@@ -246,7 +248,7 @@ before(async () => {
   setLog = path.join(tmp, "set.log");
   library = path.join(tmp, "Photos Library.photoslibrary");
   makeFakePhotosLibrary(library);
-  fs.writeFileSync(path.join(tmp, "drafts.json"), JSON.stringify({ [OLD_DRAFT.id]: OLD_DRAFT }));
+  fs.writeFileSync(path.join(tmp, "drafts.json"), JSON.stringify({ [OLD_DRAFT.id]: OLD_DRAFT, [WRITTEN_DRAFT.id]: WRITTEN_DRAFT }));
   // An answer cached before public places were kept
   const oldPlace = { name: "Centre, Dijon, France", spot: "Centre, Dijon", city: "Dijon", road: "Place des Exemples" };
   fs.writeFileSync(path.join(tmp, "places.json"), JSON.stringify({ "44.2100,4.3300,fr": oldPlace }));
@@ -261,9 +263,14 @@ before(async () => {
   near = await startFakePhoton();
   wiki = await startFakeWikipedia();
   data = await startFakeWikidata();
+  ({ child, base } = await startServer(tmp, (d) => (serverOutput += d)));
+});
+
+/** A server with its data in `dir`. */
+async function startServer(dir, onOutput) {
   const port = await freePort();
-  base = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
+  const url = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
     cwd: root,
     env: {
       ...process.env,
@@ -272,7 +279,7 @@ before(async () => {
       PORT: String(port),
       CAPTIONIST_NO_OPEN: "1",
       CAPTIONIST_TEST_SETLOG: setLog,
-      CAPTIONIST_DRAFTS: path.join(tmp, "drafts.json"),
+      CAPTIONIST_DRAFTS: path.join(dir, "drafts.json"),
       CAPTIONIST_PHOTOS_LIBRARY: library,
       CAPTIONIST_GEOCODER_URL: geo.url,
       CAPTIONIST_WIKIPEDIA_URL: wiki.url,
@@ -288,18 +295,32 @@ before(async () => {
       no_proxy: "127.0.0.1,localhost",
     },
   });
-  child.stdout.on("data", (d) => (serverOutput += d));
-  child.stderr.on("data", (d) => (serverOutput += d));
+  let output = "";
+  const read = (d) => ((output += d), onOutput?.(d));
+  server.stdout.on("data", read);
+  server.stderr.on("data", read);
   for (let i = 0; i < 80; i++) {
     try {
-      await fetch(`${base}/api/config`);
-      return;
+      await fetch(`${url}/api/config`);
+      return { child: server, base: url, output: () => output };
     } catch {
       await new Promise((r) => setTimeout(r, 250));
     }
   }
-  throw new Error(`server did not start:\n${serverOutput}`);
-});
+  throw new Error(`server did not start:\n${output}`);
+}
+
+/** Another server, for the time of `use(url, output)`. */
+async function withServer(dir, use) {
+  const server = await startServer(dir);
+  try {
+    await use(server.base, server.output);
+  } finally {
+    const closed = new Promise((resolve) => server.child.once("exit", resolve));
+    server.child.kill();
+    await closed;
+  }
+}
 
 after(() => {
   child?.kill();
@@ -361,6 +382,15 @@ describe("draft → review → commit workflow", () => {
   it("reports the API key and starts with no session", async () => {
     assert.equal((await getJson("/api/config")).hasApiKey, true);
     assert.deepEqual((await getJson("/api/photos")).photos, []);
+  });
+
+  it("serves the archive without a selection, starting with the captions already written", async () => {
+    const { entries, total } = await getJson("/api/archive");
+    assert.equal(total, 1);
+    const [{ id, ...entry }] = entries;
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(entry, { photoId: WRITTEN_DRAFT.id, filename: "", caption: "Déjà publiée", writtenAt: WRITTEN_DRAFT.writtenAt, place: "Dijon", lang: "fr", thumbUrl: null });
+    assert.equal((await fetch(`${base}/api/archive/thumb/${id}`)).status, 404, "no thumbnail was kept");
   });
 
   it("reports the loading progress of the selection", async () => {
@@ -2156,6 +2186,170 @@ describe("draft → review → commit workflow", () => {
         assert.equal((await refresh(REFRESHED, 9)).status, 404);
         assert.equal((await refresh("unknown", 0)).status, 404);
       });
+    });
+  });
+
+  describe("archive", () => {
+    const ofPhoto = async (id) => (await getJson("/api/archive?limit=100")).entries.filter((e) => e.photoId === id);
+    const thumbOf = (entry) => path.join(tmp, "archive", "thumbs", `${entry.id}.jpg`);
+    const write = async (id, caption) => {
+      await postJson("/api/draft", { id, caption, status: "approved" });
+      return postJson("/api/commit", { ids: [id] });
+    };
+    let p1;
+
+    before(async () => {
+      fs.rmSync(path.join(tmp, "selection.json"), { force: true });
+      ({ photos: [p1] } = await postJson("/api/selection", {}));
+      // Back to the photo's original caption
+      await write(p1.id, "Avant");
+      await postJson("/api/undo", { ids: [p1.id] });
+    });
+
+    it("a write adds an entry with its caption, place and a thumbnail without metadata", async () => {
+      assert.deepEqual(await ofPhoto(p1.id), []);
+      const c = await write(p1.id, "Première version\n📍 Alfama");
+      const [entry, ...others] = await ofPhoto(p1.id);
+      assert.equal(others.length, 0);
+      const draft = draftOf(c.photos, p1.id);
+      assert.deepEqual(
+        [entry.caption, entry.place, entry.filename, entry.writtenAt],
+        [draft.caption, "Alfama", "IMG_2041.HEIC", draft.writtenAt],
+      );
+      assert.equal((await getJson("/api/archive?limit=1")).entries[0].id, entry.id, "newest first");
+
+      const res = await fetch(base + entry.thumbUrl);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "image/jpeg");
+      const image = Buffer.from(await res.arrayBuffer());
+      assert.equal(image.readUInt16BE(0), 0xffd8);
+      assert.ok(!image.includes("SECRET"), "no position, date nor any other hidden data");
+      assert.equal((fs.statSync(thumbOf(entry)).mode & 0o777).toString(8), "600");
+      assert.equal((fs.statSync(path.join(tmp, "archive.json")).mode & 0o777).toString(8), "600");
+    });
+
+    it("writing the same photo again adds another entry, and undo removes both", async () => {
+      await write(p1.id, "Deuxième version");
+      const both = await ofPhoto(p1.id);
+      assert.deepEqual(both.map((e) => e.caption.split("\n")[0]), ["Deuxième version", "Première version"]);
+      assert.ok(both.every((e) => fs.existsSync(thumbOf(e))));
+      const { total } = await getJson("/api/archive");
+
+      await postJson("/api/undo", { ids: [p1.id] });
+      assert.equal(readSets().at(-1).text, "", "Photos has the original caption back");
+      assert.deepEqual(await ofPhoto(p1.id), []);
+      assert.ok(both.every((e) => !fs.existsSync(thumbOf(e))));
+      assert.equal((await getJson("/api/archive")).total, total - 2, "the other photos keep theirs");
+    });
+
+    it("undo keeps what was archived before the original caption it restores", async () => {
+      // The drafts were lost, not the archive: the caption in Photos is then this photo's original one
+      await write(p1.id, "Nouvelle");
+      const file = path.join(tmp, "archive.json");
+      const older = { id: crypto.randomUUID(), photoId: p1.id, filename: "IMG_2041.HEIC", caption: "Ancienne", writtenAt: "2026-02-01T10:00:00.000Z", thumb: false };
+      const dir = path.join(tmp, "older");
+      fs.mkdirSync(dir);
+      fs.copyFileSync(path.join(tmp, "drafts.json"), path.join(dir, "drafts.json"));
+      fs.writeFileSync(path.join(dir, "archive.json"), JSON.stringify([older, ...JSON.parse(fs.readFileSync(file, "utf8"))]));
+      await withServer(dir, async (url) => {
+        const send = async (to, body) => (await fetch(url + to, post(body))).json();
+        await send("/api/selection", {});
+        await send("/api/undo", { ids: [p1.id] });
+        const { entries } = await (await fetch(`${url}/api/archive?limit=100`)).json();
+        assert.deepEqual(entries.filter((e) => e.photoId === p1.id).map((e) => e.caption), ["Ancienne"]);
+      });
+    });
+
+    it("a problem with the archive doesn't make the write to Photos fail", async () => {
+      const blocked = path.join(tmp, "archive.json.tmp"); // a folder where the file has to be written
+      fs.mkdirSync(blocked);
+      const before = await ofPhoto(p1.id);
+      try {
+        const c = await write(p1.id, "Écrite quand même");
+        assert.deepEqual(c.results, [{ id: p1.id, ok: true }]);
+        assert.equal(readSets().at(-1).text.split("\n")[0], "Écrite quand même");
+        assert.equal(draftOf(c.photos, p1.id).status, "written");
+        assert.match(serverOutput, /The archive wasn't updated/);
+      } finally {
+        fs.rmdirSync(blocked);
+      }
+      assert.deepEqual(await ofPhoto(p1.id), before);
+      assert.equal(fs.readdirSync(path.join(tmp, "archive", "thumbs")).length, (await getJson("/api/archive?limit=100")).entries.filter((e) => e.thumbUrl).length, "no thumbnail left behind");
+    });
+
+    it("rejects anything but the id of a thumbnail", async () => {
+      const status = (p) => new Promise((resolve, reject) => http.get({ host: "127.0.0.1", port: new URL(base).port, path: p }, (res) => (res.resume(), resolve(res.statusCode))).on("error", reject));
+      for (const id of ["../drafts.json", "..%2Fdrafts.json", "..%2F..%2Fdrafts.json", "drafts", crypto.randomUUID()]) {
+        assert.equal(await status(`/api/archive/thumb/${id}`), 404, id);
+      }
+    });
+
+    it("pages: 20 by default, newest first, with the limit and offset kept in range", async () => {
+      const dir = path.join(tmp, "pages");
+      fs.mkdirSync(dir);
+      const saved = Array.from({ length: 25 }, (_, i) => ({
+        id: crypto.randomUUID(), photoId: `P${i}`, filename: `${i}.jpg`, caption: `n° ${i}`, writtenAt: new Date(Date.UTC(2026, 0, 1, i)).toISOString(), thumb: false,
+      }));
+      fs.writeFileSync(path.join(dir, "archive.json"), JSON.stringify(saved));
+      await withServer(dir, async (url) => {
+        const page = async (query) => {
+          const { entries, total } = await (await fetch(`${url}/api/archive${query}`)).json();
+          assert.equal(total, 25);
+          return entries.map((e) => Number(e.caption.slice(3)));
+        };
+        const newest = Array.from({ length: 25 }, (_, i) => 24 - i);
+        assert.deepEqual(await page(""), newest.slice(0, 20));
+        assert.deepEqual(await page("?offset=20&limit=20"), newest.slice(20));
+        assert.deepEqual(await page("?limit=0"), [24]);
+        assert.deepEqual(await page("?limit=-3&offset=-5"), [24]);
+        assert.equal((await page("?limit=5000")).length, 25);
+        assert.equal((await page("?limit=abc&offset=x")).length, 20);
+        assert.deepEqual(await page("?offset=99"), []);
+      });
+    });
+
+    it("asks Photos once for the thumbnails of captions written before the archive existed", async () => {
+      const dir = path.join(tmp, "recovered");
+      fs.mkdirSync(dir);
+      const drafts = { "OK/L0/001": { ...WRITTEN_DRAFT, caption: "Retrouvée" }, [WRITTEN_DRAFT.id]: WRITTEN_DRAFT };
+      fs.writeFileSync(path.join(dir, "drafts.json"), JSON.stringify(drafts));
+      const saved = () => JSON.parse(fs.readFileSync(path.join(dir, "archive.json"), "utf8"));
+      const exports = () => fs.readdirSync(tmp).filter((f) => f.startsWith("captionist-")).sort();
+      const before = exports();
+      await withServer(dir, async (url, output) => {
+        for (let i = 0; i < 100 && !output().includes("couldn't be recovered"); i++) await new Promise((r) => setTimeout(r, 50));
+        assert.match(output(), /1 of 2 archive thumbnails couldn't be recovered/);
+        const { entries } = await (await fetch(`${url}/api/archive`)).json();
+        const found = entries.find((e) => e.caption === "Retrouvée");
+        const image = Buffer.from(await (await fetch(url + found.thumbUrl)).arrayBuffer());
+        assert.equal(image.readUInt16BE(0), 0xffd8);
+        assert.ok(!image.includes("SECRET"));
+        const other = entries.find((e) => e !== found);
+        assert.equal(other.thumbUrl, null);
+        assert.ok(!("thumbTried" in other));
+      });
+      assert.deepEqual(saved().map((e) => [e.thumb, e.thumbTried ?? false]).sort(), [[false, true], [true, false]]);
+      assert.deepEqual(exports(), before, "the full size exports are deleted");
+      await withServer(dir, async (_, output) => {
+        await new Promise((r) => setTimeout(r, 500));
+        assert.ok(!output().includes("recovered"), "not asked again");
+      });
+    });
+
+    it("a damaged archive is put aside, never overwritten, and a new one starts empty", async () => {
+      const dir = path.join(tmp, "damaged");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "drafts.json"), JSON.stringify({ [WRITTEN_DRAFT.id]: WRITTEN_DRAFT }));
+      fs.writeFileSync(path.join(dir, "archive.json"), '[{"id": "tronqu');
+      for (let start = 0; start < 2; start++) {
+        await withServer(dir, async (url, output) => {
+          assert.deepEqual(await (await fetch(`${url}/api/archive`)).json(), { entries: [], total: 0 });
+          assert.equal(/archive can't be read/.test(output()), start === 0);
+        });
+      }
+      const aside = fs.readdirSync(dir).filter((f) => /^archive\.corrupt-\d+\.json$/.test(f));
+      assert.equal(aside.length, 1);
+      assert.equal(fs.readFileSync(path.join(dir, aside[0]), "utf8"), '[{"id": "tronqu');
     });
   });
 

@@ -1,4 +1,5 @@
 import type {
+  ArchiveResponse,
   CommitResponse,
   ConfigResponse,
   DraftDto,
@@ -78,5 +79,7 @@ export const api = {
   clearExamples: () => post<ExamplesResponse>("/api/examples/clear"),
   commit: (ids?: string[]) => post<CommitResponse>("/api/commit", { ids }),
   undo: (ids: string[]) => post<CommitResponse>("/api/undo", { ids }),
+  /** Captions written to Photos, newest first. */
+  archive: (offset: number, limit: number) => get<ArchiveResponse>(`/api/archive?offset=${offset}&limit=${limit}`),
   generate,
 };

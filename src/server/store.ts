@@ -18,7 +18,7 @@ let queue: Promise<void> = Promise.resolve();
 export async function protectData(): Promise<void> {
   // A folder chosen with CAPTIONIST_DRAFTS may hold other things: only its files are changed
   if (!process.env.CAPTIONIST_DRAFTS) await makePrivate(DATA_DIR, 0o700);
-  const others = ["profile.json", "style-examples.json", "places.json", "landmarks.json"].map((name) => join(DATA_DIR, name));
+  const others = ["profile.json", "style-examples.json", "places.json", "landmarks.json", "archive.json"].map((name) => join(DATA_DIR, name));
   for (const file of [FILE, ...others]) await makePrivate(file, 0o600);
 }
 
@@ -40,6 +40,10 @@ function persist(): Promise<void> {
 
 export function getDraft(id: string): DraftDto | null {
   return drafts[id] ?? null;
+}
+
+export function allDrafts(): Readonly<Record<string, DraftDto>> {
+  return drafts;
 }
 
 export async function patchDraft(id: string, patch: Partial<DraftDto>): Promise<DraftDto> {

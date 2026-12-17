@@ -43,6 +43,8 @@ const ICONS = {
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
   refresh: <path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" />,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  copy: <><rect x="9" y="9" width="12" height="12" rx="2.5" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></>,
   chevron: <path d="M9 5l7 7-7 7" />,
 };
 export type IconName = keyof typeof ICONS;
@@ -156,8 +158,8 @@ function Logo() {
   );
 }
 
-/** The slim bar at the top of every screen: the steps in the middle, the actions on the right. */
-export function Header({ step, onStep, children }: { step: Step; onStep: (step: Step) => void; children?: ReactNode }) {
+/** The slim bar at the top of every screen: the steps in the middle, the actions and the archive on the right. `step` is null in the archive. */
+export function Header({ step, onStep, onArchive, children }: { step: Step | null; onStep: (step: Step) => void; onArchive: () => void; children?: ReactNode }) {
   const steps: [Step, string][] = [
     ["select", "Select"],
     ["review", "Review"],
@@ -182,7 +184,13 @@ export function Header({ step, onStep, children }: { step: Step; onStep: (step: 
           </button>
         ))}
       </nav>
-      <div className="topbar-right">{children}</div>
+      <div className="topbar-right">
+        {children}
+        <button type="button" className="archive-button" aria-label="Archive" title="Archive" aria-current={step === null ? "page" : undefined} onClick={onArchive}>
+          <Icon name="clock" size={15} width={2.2} />
+          <span className="wide-only">Archive</span>
+        </button>
+      </div>
     </header>
   );
 }
@@ -215,11 +223,12 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Thumb({ photo }: { photo: PhotoDto }) {
-  if (photo.thumbUrl) return <img className="thumb" src={photo.thumbUrl} alt={photo.filename} loading="lazy" />;
+/** `alt`: empty when the caption is right next to the photo. */
+export function Thumb({ photo, alt = photo.filename }: { photo: Pick<PhotoDto, "thumbUrl" | "filename">; alt?: string }) {
+  if (photo.thumbUrl) return <img className="thumb" src={photo.thumbUrl} alt={alt} loading="lazy" />;
   return (
-    <div className="thumb thumb-empty" role="img" aria-label={photo.filename}>
-      Preview unavailable
+    <div className="thumb thumb-empty" {...(alt ? { role: "img", "aria-label": alt } : { "aria-hidden": true })}>
+      {alt ? "Preview unavailable" : <Icon name="picture" size={22} width={1.6} />}
     </div>
   );
 }

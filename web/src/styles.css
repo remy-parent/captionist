@@ -372,6 +372,39 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
 /* Off-screen but selectable (unlike display: none), for the ⌘C fallback of "Copy all" */
 .copy-buffer { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 
+/* Archive */
+.archive { max-width: 768px; margin: 0 auto; padding: 40px 24px 48px; display: flex; flex-direction: column; gap: 24px; }
+.archive-head { display: flex; align-items: flex-end; gap: 16px; }
+.archive-head p { margin-top: 2px; color: var(--secondary-page); font-size: 15px; }
+.archive-day { display: flex; flex-direction: column; gap: 8px; }
+.archive-day h2 { margin-left: 4px; font-size: 13px; font-weight: 600; color: var(--secondary-page); }
+.archive-group { list-style: none; margin: 0; padding: 0; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); }
+.archive-row { display: flex; align-items: center; gap: 14px; padding: 12px 14px; }
+.archive-row + .archive-row { border-top: 1px solid var(--separator); }
+.archive-row .thumb { flex: none; width: 72px; height: 54px; border-radius: 8px; font-size: 9px; }
+.archive-row .thumb-empty { background: var(--fill); color: var(--secondary); }
+.archive-text { font-size: 16px; line-height: 1.35; letter-spacing: -0.2px; white-space: pre-line; overflow-wrap: anywhere; }
+.archive-meta { margin-top: 3px; font-size: 12px; color: var(--secondary); }
+.archive-copy {
+  position: relative; flex: none; display: flex; align-items: center; justify-content: center; min-width: 68px; height: 30px;
+  padding: 0 16px; border: 0; border-radius: 15px; background: var(--fill);
+}
+.archive-copy:hover { background: var(--fill-hover); }
+/* A larger target than it looks */
+.archive-copy::after { content: ""; position: absolute; inset: -7px 0; }
+.archive-more { display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 4px; text-align: center; font-size: 13px; color: var(--secondary-page); }
+.archive-more .progress { flex: none; width: 160px; height: 4px; }
+.archive-more p:last-child { margin-top: 4px; font-size: 12px; }
+.archive-count:focus { outline: none; }
+.archive-next { min-height: 40px; padding: 0 22px; font-weight: 600; }
+.archive-button {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 14px;
+  border: 0; border-radius: 22px; background: transparent; font-size: 13px;
+}
+.archive-button:hover { background: var(--fill); }
+.archive-button[aria-current] { background: var(--tint-bg); color: var(--tint); font-weight: 600; }
+.narrow-only { display: none; }
+
 /* People in a photo */
 .people { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .person {
@@ -396,6 +429,7 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
 @media (max-width: 720px) {
   .topbar { grid-template-columns: auto auto 1fr; gap: 8px; padding: 4px 16px; }
   .brand-name, .wide-only { display: none; }
+  .narrow-only { display: inline; }
   .topbar .seg-item { padding: 0 9px; }
   .layout { display: block; }
   .main { padding: 20px 16px; }
@@ -408,6 +442,16 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
   .progress { flex: 1; }
   .posts { grid-template-columns: minmax(0, 1fr); }
   .done { padding: 36px 16px; }
+  .archive { padding: 20px 16px 40px; gap: 20px; }
+  .archive .title { font-size: 32px; }
+  .archive-head p { font-size: 14px; }
+  .archive-group { border-radius: 14px; }
+  .archive-row { gap: 12px; padding: 10px 14px; }
+  .archive-row .thumb { width: 64px; height: 48px; }
+  .archive-text { font-size: 15px; }
+  .archive-copy { width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 18px; }
+  .archive-copy::after { inset: -4px; }
+  .archive-button { width: 30px; padding: 0; }
   .list li { flex-wrap: wrap; align-items: flex-start; }
   .list-actions { width: 100%; justify-content: flex-end; }
 }
@@ -417,6 +461,7 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
   .seg-item, .tone, .chip-x, .line-input, .section-row, .group-row,
   .pill, .person, .person-input, .card-actions .pill { min-height: 44px; }
   .seg-item, .chip-x, .pill { min-width: 44px; }
+  .archive-button { min-width: 44px; height: 44px; }
   .line-refresh { width: 44px; height: 44px; margin: 0 -6px; }
   .round, .topbar .round, .relation .round { width: 44px; height: 44px; }
   .input, .line-input, .person-input { font-size: 16px; }
@@ -433,7 +478,11 @@ button.post-text { display: block; width: 100%; padding: 0; border: 0; border-ra
   .card-focused { border-color: Highlight; }
   .seg-on, .tone-on { outline: 2px solid Highlight; }
 }
-@media (max-width: 380px) {
-  .topbar { grid-template-columns: auto 1fr; }
+/* No room left for the logo next to the steps and the actions */
+@media (max-width: 480px) {
+  .topbar { grid-template-columns: auto 1fr; gap: 6px; padding: 4px 10px; }
+  .topbar-right { gap: 4px; }
+  .topbar .pill { padding: 0 12px; }
+  .topbar .seg-item { padding: 0 7px; }
   .brand { display: none; }
 }

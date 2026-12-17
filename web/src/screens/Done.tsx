@@ -1,60 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import type { PhotoDto } from "../../../src/shared/types";
+import { useCopy } from "../copy";
 import { Icon, Pill, Thumb } from "../ui";
-
-type CopyState = { key: string; ok: boolean } | null;
-
-/** Selects an element's text (fallback when the clipboard API is refused): the user can press ⌘C. */
-function selectText(el: HTMLElement) {
-  if (el instanceof HTMLTextAreaElement) {
-    el.focus();
-    el.select();
-    return;
-  }
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const sel = window.getSelection();
-  sel?.removeAllRanges();
-  sel?.addRange(range);
-}
-
-/** Copies text; `state` says which item was copied (or only selected) for ~1.5 s. */
-function useCopy() {
-  const [state, setState] = useState<CopyState>(null);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  async function copy(key: string, text: string, fallback: HTMLElement | null) {
-    let ok = false;
-    try {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    } catch {
-      if (fallback) selectText(fallback);
-    }
-    setState({ key, ok });
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setState(null), 1500);
-  }
-
-  const label = (key: string, idle: string) =>
-    state?.key === key ? (state.ok ? "Copied ✓" : "Press ⌘C") : idle;
-  return { state, copy, label };
-}
 
 type Props = {
   photos: PhotoDto[];
   busy: boolean;
   onUndo: (ids: string[]) => void;
   onReview: () => void;
+  onArchive: () => void;
 };
 
-export function Done({ photos, busy, onUndo, onReview }: Props) {
+export function Done({ photos, busy, onUndo, onReview, onArchive }: Props) {
   const written = photos.filter((p) => p.draft?.status === "written");
   const pending = photos.filter((p) => p.draft && (p.draft.status === "draft" || p.draft.status === "approved")).length;
   const skipped = photos.filter((p) => p.draft?.status === "skipped").length;
   const n = written.length;
-  const { state, copy, label } = useCopy();
+  const { copy, label, announcement } = useCopy();
   const captionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const allRef = useRef<HTMLTextAreaElement>(null);
   // Captions can have several lines: a blank line separates the photos
@@ -128,13 +90,14 @@ export function Done({ photos, busy, onUndo, onReview }: Props) {
             saved, you can resume later.
           </p>
         ) : null}
+        <Pill size="sm" kind="link" onClick={onArchive}>See the archive</Pill>
       </div>
 
       {/* Holds every caption so it can be selected for ⌘C if the clipboard API is refused */}
       <textarea ref={allRef} className="copy-buffer" readOnly tabIndex={-1} aria-hidden="true" value={allText} />
       {/* Announces the result to screen readers */}
       <span className="sr-only" aria-live="polite">
-        {state ? (state.ok ? "Copied to the clipboard." : "Copy failed: the text is selected, press Command C.") : ""}
+        {announcement}
       </span>
     </main>
   );

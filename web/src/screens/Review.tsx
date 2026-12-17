@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { TONE_LABELS, type InfoLine, type PhotoDto, type Tone } from "../../../src/shared/types";
 import { isEmptyLine, joinText, lineName, splitText } from "../../../src/shared/lines";
+import { ShortLink, ShortLinks, shortUrl, URLS } from "../links";
 import {
   Card,
   formatCoords,
@@ -261,25 +262,6 @@ type CardProps = Pick<
   sections: ReturnType<typeof useSections>;
 };
 
-const URLS = /(https?:\/\/\S+)/;
-
-/** "https://fr.wikipedia.org/wiki/…" → "wikipedia.org", "https://www.google.com/maps/…" → "google.com/maps". */
-function shortUrl(url: string): string {
-  try {
-    const { hostname, pathname } = new URL(url);
-    const host = hostname.replace(/^www\./, "").replace(/^[a-z-]+\.(?:m\.)?(wikipedia\.org)$/, "$1");
-    return host === "google.com" && pathname.startsWith("/maps") ? "google.com/maps" : host;
-  } catch {
-    return "link";
-  }
-}
-
-const ShortLink = ({ url }: { url: string }) => (
-  <a href={url} title={url} target="_blank" rel="noreferrer">
-    {shortUrl(url)}
-  </a>
-);
-
 /** The lines under the caption, as they will be written, with short links: "📍 Alfama · google.com/maps". */
 function LinesPreview({ rows, lines }: { rows: { index: number; row: string }[]; lines: InfoLine[] }) {
   if (rows.length === 0) return null;
@@ -291,7 +273,7 @@ function LinesPreview({ rows, lines }: { rows: { index: number; row: string }[];
         const text = line && !line.text && line.url ? `${line.emoji} ${lineName(line)} : ${line.url}` : row;
         return (
           <li key={index}>
-            {text.split(URLS).map((part, i) => (i % 2 === 1 ? <ShortLink key={i} url={part} /> : part.replace(/\s*:\s*$/, " · ")))}
+            <ShortLinks text={text} />
           </li>
         );
       })}

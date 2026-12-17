@@ -29,6 +29,7 @@ Captions are stored in Photos' own **Description** field, so with iCloud Photos 
 - **Regeneration with feedback.** "Shorter", "mention the dog": the previous caption and your remark are sent back to the model.
 - **Learns from your rewrites.** When you rewrite a caption on the review screen (more than spaces, punctuation or case), Claude's version and yours are saved as a style example. The 10 most recent are kept in `~/.captionist/style-examples.json`; up to 5 in the same language, those sharing the photo's tones first, are sent with each generation as "not this / but this", so Claude imitates your voice without copying the content. "Forget my examples" on the first screen deletes them. They are sent to the Claude API with your other prompts, so they may include names you typed.
 - **Undo.** The original description is saved once, before the first overwrite, and can be restored per photo or for the whole batch.
+- **Archive.** Every caption written to Photos is kept in a local history, on its own screen: newest first, by day, 20 at a time, ready to copy. Writing a photo again adds an entry; undoing puts the original caption back and removes the entries written since. It lives in `~/.captionist/archive.json`, with a small copy of each photo (288 px, without position or date) in `~/.captionist/archive/thumbs/`. For captions written before the archive existed, the photos are asked from Photos once, in the background at the next start. It stays on this Mac and is never sent to Claude; delete both to clear it, with Captionist stopped. A damaged `archive.json` is kept as `archive.corrupt-<timestamp>.json` and a new one is started.
 - **Resumable.** Drafts persist in `~/.captionist/drafts.json`, so closing the tab loses nothing.
 - **Two styles, two languages.** Short (~15 words) or rich (2–3 sentences); French or English captions.
 - **Headless CLI** for scripting, when you don't need the review step.
@@ -82,7 +83,7 @@ npm run cli -- --lang en --style rich --tones funny,nostalgic --context "Trip to
 | `ANTHROPIC_API_KEY` | – | Required for generation |
 | `PORT` | `4173` | Local server port |
 | `CAPTIONIST_MODEL` | `claude-haiku-5-5` | Model used by the UI |
-| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored (style examples and the profile go in `style-examples.json` and `profile.json` in the same folder) |
+| `CAPTIONIST_DRAFTS` | `~/.captionist/drafts.json` | Where drafts are stored (style examples and the profile go in `style-examples.json` and `profile.json` in the same folder, and the archive in `archive.json` and `archive/`) |
 | `CAPTIONIST_PHOTOS_LIBRARY` | `~/Pictures/Photos Library.photoslibrary` | Photos library whose database is read for names and places (only if turned on) |
 | `CAPTIONIST_WIKIPEDIA_URL` | `https://{lang}.wikipedia.org` | Wikipedia address used to check pages |
 | `CAPTIONIST_NO_OPEN` | – | Don't open the browser on start |
@@ -98,7 +99,7 @@ TypeScript end to end. A small Node server orchestrates three things: Photos (th
 | --- | --- |
 | `src/core/photos.jxa.js` | The only code that talks to Photos: `list`, `export`, `set` (3 commands) |
 | `src/core/photos.ts` | Typed wrapper that runs the JXA script through `osascript` (must stay next to `photos.jxa.js`) |
-| `src/core/images.ts` | Exports a rendered JPEG and resizes it with `sips` (1568 px for Claude, 1200 px for the photo cards) |
+| `src/core/images.ts` | Exports a rendered JPEG and resizes it with `sips` (1568 px for Claude, 1200 px for the photo cards, 288 px for the archive) |
 | `src/core/claude.ts` | System prompt, user message assembly, Claude API call |
 | `src/core/pool.ts` | Small concurrency-limited worker pool |
 | `src/server/index.ts` | Server entry point: assembles the app, serves the front end, starts and shuts down |
@@ -107,14 +108,15 @@ TypeScript end to end. A small Node server orchestrates three things: Photos (th
 | `src/server/session.ts` | In-memory session: the loaded Photos selection and its prepared images |
 | `src/core/people.ts`, `apple-places.ts` | Read-only lookup of person names and places in the Photos library database (`photos-db.ts`, `bplist.ts`) |
 | `src/server/profile.ts` | Who's who (owner, relations, opt-in) persisted to `~/.captionist/profile.json` |
-| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, progress, profile, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `lines.ts` (another proposal for one line), `examples.ts` (count, clear) |
+| `src/server/routes/` | Hono sub-apps: `selection.ts` (config, photos, selection, progress, profile, thumbnails), `generate.ts` (SSE), `drafts.ts` (draft, commit, undo), `lines.ts` (another proposal for one line), `examples.ts` (count, clear), `archive.ts` (pages, thumbnails) |
 | `src/server/drafts-service.ts` | `commitApproved` / `undoWritten`: the only code that writes captions to Photos |
+| `src/server/archive.ts`, `archive-thumbs.ts` | History of the captions written to Photos, and its thumbnails |
 | `src/server/store.ts` | Draft store persisted to `~/.captionist/drafts.json` |
 | `src/server/lines.ts`, `wikipedia.ts`, `wikidata.ts`, `places.ts`, `nearby.ts` | Optional lines under a caption: proposals, Wikipedia and Wikidata checks, place names and landmarks nearby (OpenStreetMap) |
 | `src/server/examples.ts` | Style examples (rewritten captions) persisted to `~/.captionist/style-examples.json`, and their selection for a prompt |
 | `src/shared/` | Code shared by server and front end, with no Node imports: DTO types, `errMsg`, the lines of a caption text (`lines.ts`) |
 | `src/cli/describe.ts` | Headless CLI |
-| `web/` | React 19 + Vite front end (3 screens: selection and context, review, done) |
+| `web/` | React 19 + Vite front end (4 screens: selection and context, review, done, archive) |
 | `test/` | Integration tests with fakes for macOS tools and the Anthropic API |
 
 ### Design decisions

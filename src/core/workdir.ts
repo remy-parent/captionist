@@ -15,11 +15,16 @@ function isRunning(pid: number): boolean {
   }
 }
 
-/** Deletes the exports of processes that no longer run. Never throws: it must not prevent starting. */
-export async function removeStaleWorkDirs(): Promise<void> {
+/** Deletes the exports of some processes. Never throws: it must not prevent starting or stopping. */
+async function removeWorkDirs(of: (pid: number) => boolean): Promise<void> {
   const names = await readdir(tmpdir()).catch(() => []);
   for (const name of names) {
     const pid = /^captionist-(\d+)-\w{6}$/.exec(name)?.[1];
-    if (pid && !isRunning(Number(pid))) await rm(join(tmpdir(), name), { recursive: true, force: true }).catch(() => undefined);
+    if (pid && of(Number(pid))) await rm(join(tmpdir(), name), { recursive: true, force: true }).catch(() => undefined);
   }
 }
+
+/** Those left by a crash. */
+export const removeStaleWorkDirs = (): Promise<void> => removeWorkDirs((pid) => !isRunning(pid));
+/** Those of this process, when it stops. */
+export const removeOwnWorkDirs = (): Promise<void> => removeWorkDirs((pid) => pid === process.pid);

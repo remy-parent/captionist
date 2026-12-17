@@ -14,6 +14,7 @@ import {
   type Tone,
 } from "../../src/shared/types";
 import { api } from "./api";
+import { Archive } from "./screens/Archive";
 import { Done } from "./screens/Done";
 import { Review } from "./screens/Review";
 import { Select, type Settings } from "./screens/Select";
@@ -28,6 +29,8 @@ type Busy = "load" | "generate" | "commit" | "undo" | null;
 
 export default function App() {
   const [step, setStep] = useState<Step>("select");
+  /** The archive is a page of its own, over the steps: it needs no photos, and leaving it goes back to a step. */
+  const [inArchive, setInArchive] = useState(false);
   const [photos, setPhotos] = useState<PhotoDto[]>([]);
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -326,10 +329,19 @@ export default function App() {
   const current: Step = photos.length === 0 ? "select" : step;
   const approved = photos.filter((p) => p.draft?.status === "approved").length;
 
+  function goTo(next: Step) {
+    setInArchive(false);
+    setStep(next);
+  }
+  function openArchive() {
+    setInArchive(true);
+    window.scrollTo(0, 0);
+  }
+
   return (
     <div className="app">
-      <Header step={current} onStep={setStep}>
-        {photos.length === 0 ? null : current === "review" ? (
+      <Header step={inArchive ? null : current} onStep={goTo} onArchive={openArchive}>
+        {inArchive || photos.length === 0 ? null : current === "review" ? (
           <>
             <RoundButton icon="refresh" aria-label="Reload from Photos" disabled={busy !== null} onClick={() => void loadSelection()} />
             <Pill
@@ -361,9 +373,12 @@ export default function App() {
         </div>
       ) : null}
 
-      {busy === "load" ? <LoadingPanel progress={loadProgress} slow={slowLoad} /> : null}
+      {/* Loaded again after a write or an undo that ends while it is open */}
+      {inArchive ? <Archive key={busy === "commit" || busy === "undo" ? "writing" : "idle"} onBack={() => goTo("select")} /> : null}
 
-      {busy !== "load" && current === "select" ? (
+      {!inArchive && busy === "load" ? <LoadingPanel progress={loadProgress} slow={slowLoad} /> : null}
+
+      {!inArchive && busy !== "load" && current === "select" ? (
         <Select
           photos={photos}
           selectedId={selectedId}
@@ -386,7 +401,7 @@ export default function App() {
         />
       ) : null}
 
-      {busy !== "load" && current === "review" ? (
+      {!inArchive && busy !== "load" && current === "review" ? (
         <Review
           batchContext={settings.globalContext}
           photos={photos}
@@ -416,12 +431,13 @@ export default function App() {
         />
       ) : null}
 
-      {busy !== "load" && current === "done" ? (
+      {!inArchive && busy !== "load" && current === "done" ? (
         <Done
           photos={photos}
           busy={busy === "undo"}
           onUndo={(ids) => void undo(ids)}
           onReview={() => setStep("review")}
+          onArchive={openArchive}
         />
       ) : null}
     </div>

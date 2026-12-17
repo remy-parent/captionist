@@ -75,6 +75,8 @@ export type DraftDto = {
   /** Description the photo had before we wrote ours (null = none). Used for undo. */
   previousDescription?: string | null;
   writtenAt?: string;
+  /** When `previousDescription` was first overwritten: the captions archived since then go with it on undo. */
+  firstWrittenAt?: string;
   updatedAt: string;
 };
 
@@ -197,3 +199,24 @@ export type LineResponse = { draft: DraftDto; message?: string };
 
 export type CommitResult = { id: string; ok: boolean; error?: string };
 export type CommitResponse = { results: CommitResult[]; photos: PhotoDto[] };
+
+/** A caption written to Photos, as kept in archive.json. A photo written twice has two entries. */
+export type ArchiveEntry = {
+  id: string;
+  photoId: string;
+  /** Empty for captions written before the archive existed. */
+  filename: string;
+  caption: string;
+  writtenAt: string;
+  place?: string;
+  lang?: Lang;
+  /** Whether a small copy of the photo was kept. */
+  thumb: boolean;
+  /** Photos was asked for a missing one and couldn't give it. */
+  thumbTried?: boolean;
+};
+
+export type ArchiveEntryDto = Omit<ArchiveEntry, "thumb" | "thumbTried"> & { thumbUrl: string | null };
+
+/** One page of the archive, newest first; `total` counts every entry. */
+export type ArchiveResponse = { entries: ArchiveEntryDto[]; total: number };
