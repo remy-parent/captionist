@@ -1,10 +1,11 @@
 // The place Photos shows for each photo ("Palace of the Popes, …, Avignon, France"), which Apple has already
 // worked out from the GPS position. It is an archived object in the library database. The exact address is in
-// there too: only the name of the place, the neighbourhood and the city are kept, never the street.
+// there too: only the name of the place, the neighbourhood and the city are kept, never the street (except a
+// public place: "Place de la Canourgue", without the number).
 import type { DatabaseSync } from "node:sqlite";
 import { unarchive } from "./bplist.js";
 import { columnsOf, openPhotosDatabase, uuidOf } from "./photos-db.js";
-import { joinParts, type Place } from "./place.js";
+import { joinParts, publicPlace, type Place } from "./place.js";
 
 export type PlacesResult = { ok: true; byUuid: Record<string, Place> } | { ok: false; message: string };
 
@@ -37,13 +38,14 @@ export function placeFromArchive(data: Uint8Array): Place | null {
   const city = str(address._city);
   const country = str(address._country);
   // At home: the city only
-  if (info?.isHome === true) return city ? { name: joinParts([city, country]), spot: city, city } : null;
+  if (info?.isHome === true) return { name: joinParts([city, country]), spot: city ?? "", ...(city ? { city } : {}), home: true };
   // From the smallest area to the largest
   const named = (type: number) => str(infos.find((p) => p?.placeType === type && str(p.name))?.name);
   const street = withoutNumber(str(address._street));
   const poi = named(POINT_OF_INTEREST);
   const isAddress = poi !== undefined && (ADDRESS.test(poi) || withoutNumber(poi) === street);
-  const nearest = (isAddress ? undefined : poi) ?? str(address._subLocality) ?? named(NEIGHBOURHOOD);
+  const nearest =
+    (isAddress ? publicPlace(poi) : poi) ?? publicPlace(str(address._street)) ?? str(address._subLocality) ?? named(NEIGHBOURHOOD);
   const spot = joinParts([nearest, city]);
   return spot ? { name: joinParts([nearest, city, country]), spot, ...(city ? { city } : {}) } : null;
 }

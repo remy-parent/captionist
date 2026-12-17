@@ -6,7 +6,7 @@
 // cached and never block a caption: the photo is simply captioned without a place.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { joinParts, type Place } from "../core/place.js";
+import { joinParts, publicPlace, type Place } from "../core/place.js";
 import type { Lang } from "../shared/types.js";
 import { DATA_DIR } from "./store.js";
 import { createThrottle } from "./throttle.js";
@@ -20,7 +20,7 @@ const TIMEOUT_MS = 5000;
 const CONTACT = process.env.CAPTIONIST_GEOCODER_CONTACT?.trim();
 export const USER_AGENT = `Captionist/0.1${CONTACT ? ` (${CONTACT})` : ""}`;
 
-/** null = Nominatim found nothing there (cached too, so it isn't asked again). Entries without `spot` are older: asked again. */
+/** null = Nominatim found nothing there (cached too, so it isn't asked again). Older entries (no `spot`, or a public place kept as a street) are asked again. */
 let cache: Record<string, Partial<Place> | string | null> | null = null;
 
 const keyOf = (lat: number, lon: number, lang: Lang) => `${lat.toFixed(4)},${lon.toFixed(4)},${lang}`;
@@ -48,10 +48,17 @@ export function formatPlace(result: { name?: string; category?: string; address?
   // "quarter" is the one people use ("Vieux Nice", whose suburb is "Carabacel")
   const district = a.quarter ?? a.suburb ?? a.neighbourhood ?? a.city_district;
   const city = a.city ?? a.town ?? a.village ?? a.municipality ?? a.state;
-  const name = joinParts([result.name, district, city, a.country]);
+  // "Place de la Canourgue" is a place to name; "Rue Cachée" stays apart, in `road`
+  const square = publicPlace(a.road);
+  const name = joinParts([result.name, square, district, city, a.country]);
   if (!name) return null;
   const nearest = result.category === "highway" ? undefined : result.name;
-  return { name, spot: joinParts([nearest || district, city]) || (a.country ?? ""), ...(city ? { city } : {}), ...(a.road ? { road: a.road } : {}) };
+  return {
+    name,
+    spot: joinParts([nearest || square || district, city]) || (a.country ?? ""),
+    ...(city ? { city } : {}),
+    ...(a.road && !square ? { road: a.road } : {}),
+  };
 }
 
 /** The place for these coordinates, from the cache or Nominatim; null if none or on error. */
@@ -60,7 +67,7 @@ async function placeFor(lat: number, lon: number, lang: Lang): Promise<Place | n
   const key = keyOf(lat, lon, lang);
   const known = store[key];
   if (known === null) return null;
-  if (typeof known === "object" && known.name && known.spot !== undefined) return known as Place;
+  if (typeof known === "object" && known.name && known.spot !== undefined && !publicPlace(known.road)) return known as Place;
   try {
     const place = await throttled(async () => {
       const url = new URL("/reverse", BASE_URL);

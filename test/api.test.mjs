@@ -37,6 +37,7 @@ const OLD_DRAFT = {
 let photos; // from POST /api/selection
 let library; // fake Photos library folder
 let wiki; // fake Wikipedia: { url, requests, fail }
+let near; // fake Photon (landmarks nearby): { url, requests, fail, places }
 let geo; // fake Nominatim: { url, requests, fail }
 
 // Fake OpenStreetMap Nominatim /reverse, keyed by latitude
@@ -48,6 +49,7 @@ function startFakeNominatim() {
     43.5513: { category: "highway", name: "Boulevard de la Croisette", address: { road: "Boulevard de la Croisette", quarter: "La Croisette", suburb: "La Lepre", city: "Cannes", country: "France" } },
     43.6954: { category: "tourism", name: "Cascade du château", address: { road: "Rue Cachée", quarter: "Vieux Nice", suburb: "Carabacel", city: "Nice", country: "France" } },
     48.858: { category: "tourism", name: "Tour Saint-Jacques", address: { quarter: "Quartier Saint-Merri", city: "Paris", country: "France" } },
+    43.61: { category: "place", name: "", address: { house_number: "2", road: "Place de la Canourgue", suburb: "Centre", city: "Montpellier", country: "France" } },
     43.52: { category: "boundary", name: "Aix-en-Provence", address: { city: "Aix-en-Provence", country: "France" } },
     45.1885: { name: "Bastille", address: { city: "Grenoble", country: "France" } },
   };
@@ -60,6 +62,25 @@ function startFakeNominatim() {
     }
     const body = places[Number(Number(url.searchParams.get("lat")).toFixed(4))] ?? { error: "Unable to geocode" };
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+  });
+  return new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}` }))),
+  );
+}
+
+// Fake Photon /reverse: `places` is keyed by rounded position, as [name, "key=value", lat, lon]
+function startFakePhoton() {
+  const state = { requests: [], fail: false, places: {} };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    state.requests.push({ path: url.pathname, params: url.searchParams, ua: req.headers["user-agent"] });
+    if (state.fail) return void res.writeHead(502).end("busy");
+    const list = state.places[`${url.searchParams.get("lat")},${url.searchParams.get("lon")}`] ?? [];
+    const features = list.map(([name, tag, lat, lon]) => {
+      const [osm_key, osm_value] = tag.split("=");
+      return { type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] }, properties: { name, osm_key, osm_value } };
+    });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ type: "FeatureCollection", features }));
   });
   return new Promise((resolve) =>
     server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}` }))),
@@ -117,6 +138,13 @@ const PHOTOS_PLACES = {
   A8: [photosPlace({ poi: "12 Rue Cachée", area: "La Croix-Rousse", street: "12 Rue Cachée", city: "Lyon" }), 1],
   A10: [photosPlace({ poi: "3 Rue Voisine", street: "1 Rue Cachée", city: "Lyon" }), 1],
   A9: [photosPlace({ country: "Atlantic Ocean" }), 1],
+  // Photos gives the square both as the street and as the named place
+  B1: [photosPlace({ poi: "Place de la Canourgue", street: "Place de la Canourgue", city: "Montpellier" }), 1],
+  B2: [photosPlace({ district: "Centre", street: "12 bis Quai des Essais", city: "Lyon" }), 1],
+  B3: [photosPlace({ poi: "3 Place du 8 Mai 1945", street: "3 Place du 8 Mai 1945", city: "Lyon" }), 1],
+  B4: [photosPlace({ poi: "Place Privée", street: "4 Place Privée", city: "Lyon", home: true }), 1],
+  B5: [photosPlace({ poi: "12 Rue de la Place", street: "12 Rue de la Place", city: "Lyon" }), 1],
+  B6: [photosPlace({ street: "4 Place Privée", home: true }), 1], // home, and Photos has no city
 };
 
 // A tiny Photos.sqlite with the tables Captionist reads (same names as Photos' own schema).
@@ -178,8 +206,12 @@ before(async () => {
   library = path.join(tmp, "Photos Library.photoslibrary");
   makeFakePhotosLibrary(library);
   fs.writeFileSync(path.join(tmp, "drafts.json"), JSON.stringify({ [OLD_DRAFT.id]: OLD_DRAFT }));
+  // An answer cached before public places were kept
+  const oldPlace = { name: "Centre, Montpellier, France", spot: "Centre, Montpellier", city: "Montpellier", road: "Place de la Canourgue" };
+  fs.writeFileSync(path.join(tmp, "places.json"), JSON.stringify({ "43.6100,3.8700,fr": oldPlace }));
   mock = await startMockAnthropic();
   geo = await startFakeNominatim();
+  near = await startFakePhoton();
   wiki = await startFakeWikipedia();
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
@@ -195,6 +227,9 @@ before(async () => {
       CAPTIONIST_PHOTOS_LIBRARY: library,
       CAPTIONIST_GEOCODER_URL: geo.url,
       CAPTIONIST_WIKIPEDIA_URL: wiki.url,
+      CAPTIONIST_NEARBY_URL: near.url,
+      CAPTIONIST_NEARBY_INTERVAL_MS: "0",
+      CAPTIONIST_NEARBY_PAUSE_MS: "500",
       CAPTIONIST_WIKIPEDIA_INTERVAL_MS: "0",
       CAPTIONIST_GEOCODER_INTERVAL_MS: "0",
       ANTHROPIC_BASE_URL: mock.url,
@@ -220,6 +255,7 @@ after(() => {
   child?.kill();
   mock?.server.close();
   geo?.server.close();
+  near?.server.close();
   wiki?.server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -1028,6 +1064,17 @@ describe("draft → review → commit workflow", () => {
       assert.ok(!/Popes|Cachée|Privée/.test(list), "places are not sent to the page with the photos");
     });
 
+    it("keeps a public place given as the street, without its number; never at home", async () => {
+      const expected = { B1: "Place de la Canourgue, Montpellier", B2: "Quai des Essais, Lyon", B3: "Place du 8 Mai 1945, Lyon", B4: "Lyon", B5: "Lyon" };
+      for (const [uuid, text] of Object.entries(expected)) {
+        const { place, draft, asked, call } = await gen(uuid);
+        assert.deepEqual([place.text, place.on, asked], [text, false, 0], uuid);
+        assert.ok(!/Privée|Rue de la Place|\b(?:12|3|4) (?:bis|Place|Rue|Quai)/.test(call.text + JSON.stringify(draft)), `no address for ${uuid}`);
+      }
+      const { place, asked } = await gen("B6");
+      assert.deepEqual([place, asked], [undefined, 0], "home without a city: nothing, and OpenStreetMap isn't asked");
+    });
+
     it("an ordinary street named by Claude is not used", async () => {
       assert.equal((await gen("A3", { landmark_name: "Chemin Secret", landmark_city: "Gordes" })).place.text, "Gordes");
     });
@@ -1194,6 +1241,114 @@ describe("draft → review → commit workflow", () => {
         assert.match((await draft(G1)).caption, /^Test caption \d+\.\n📍 Rocher   de Monaco : https:/);
       }
       assert.equal(geo.requests.length, before, "a typed place never asks OpenStreetMap");
+    });
+  });
+
+  describe("landmarks nearby (OpenStreetMap, through Photon)", () => {
+    const id = (uuid) => `${uuid}/L0/001`;
+    const SQUARE = { lat: 43.612, lon: 3.8748 };
+    const LIST =
+      "Lieux connus à proximité, du plus proche au plus éloigné (pas forcément sur la photo) : " +
+      "Fontaine des Licornes (œuvre d'art, fontaine, 4 m) ; Musée Un (musée, 22 m) ; Parc Deux (parc, 33 m) ; Monument Trois (monument, 44 m) ; Vue Quatre (point de vue, 55 m)";
+    const load = async (list) => {
+      fs.writeFileSync(
+        path.join(tmp, "selection.json"),
+        JSON.stringify(list.map(([uuid, location]) => ({ id: id(uuid), filename: `${uuid}.HEIC`, description: null, date: null, location }))),
+      );
+      await postJson("/api/selection", {});
+    };
+    const gen = async (uuid, fields = {}, extra = {}) => {
+      mock.queue.push(reply(JSON.stringify({ caption: "Une légende", ...fields })));
+      const before = near.requests.length;
+      const [{ draft }] = await generate({ ids: [id(uuid)], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], ...extra });
+      return { draft, place: draft.lines.find((l) => l.kind === "place"), requests: near.requests.slice(before), call: mock.calls.at(-1) };
+    };
+
+    before(async () => {
+      near.places["43.6120,3.8748"] = [
+        ["Trop Loin", "tourism=attraction", 43.613072, 3.8748],
+        ["Cinquième", "leisure=garden", 43.6126, 3.8748],
+        ["Vue Quatre", "tourism=viewpoint", 43.612495, 3.8748],
+        ["Monument Trois", "historic=memorial", 43.612396, 3.8748],
+        ["Parc Deux", "leisure=park", 43.612297, 3.8748],
+        ["Musée  Un", "tourism=museum", 43.612198, 3.8748],
+        ["Hôtel Privé", "tourism=hotel", 43.612002, 3.8748],
+        ["Immeuble Privé", "historic=building", 43.612002, 3.8748],
+        ["Fontaine des Licornes", "tourism=artwork", 43.611964, 3.8748],
+        ["Fontaine Des Licornes", "amenity=fountain", 43.611964, 3.8748],
+      ];
+      await load([["B1", SQUARE], ["B4", { lat: 43.7, lon: 4 }], ["N9", null], ["N8", { lat: 43.61, lon: 3.9 }], ["N7", { lat: 43.1, lon: 3.1 }], ["N6", { lat: 43.2, lon: 3.2 }]]);
+    });
+    after(() => fs.rmSync(path.join(tmp, "selection.json"), { force: true }));
+
+    it("sends Claude the 5 closest, and proposes the one it recognizes, checked", async () => {
+      const { place, requests, call } = await gen("B1", { landmark_name: "Fontaine des Licornes", landmark_city: "Montpellier" });
+      assert.ok(call.text.split("\n").includes(LIST), call.text);
+      assert.match(call.text, /^Lieu d'après Photos .* : Place de la Canourgue, Montpellier, France$/m);
+      assert.match(call.system, /que si l'image le montre clairement/);
+      assert.match(call.system, /Être le plus proche ne suffit pas/);
+      assert.deepEqual([place.text, place.on], ["Fontaine des Licornes", true]);
+      assert.match(place.url, /query=Fontaine%20des%20Licornes%2C%20Montpellier$/);
+      const [{ path: asked, params, ua }] = requests;
+      assert.deepEqual([asked, params.get("lat"), params.get("lon"), params.get("radius"), params.get("lang")], ["/reverse", "43.6120", "3.8748", "0.1", "fr"], "position rounded to ~10 m");
+      assert.ok(params.getAll("osm_tag").includes("amenity:fountain") && !params.getAll("osm_tag").some((t) => /hotel|building/.test(t)));
+      assert.equal(ua, "Captionist/0.1");
+    });
+
+    it("falls back to the square, unchecked, when Claude isn't sure; answers are cached", async () => {
+      const { place, requests, call } = await gen("B1");
+      assert.deepEqual([place.text, place.on, requests.length], ["Place de la Canourgue, Montpellier", false, 0]);
+      assert.ok(call.text.includes(LIST));
+      assert.ok(JSON.parse(fs.readFileSync(path.join(tmp, "nearby.json"), "utf8"))["43.6120,3.8748,fr"]);
+    });
+
+    it("is written in English for an English caption", async () => {
+      const { call } = await gen("B1", {}, { lang: "en" });
+      assert.match(call.text, /^Landmarks nearby, closest first \(not necessarily in the photo\) : Fontaine des Licornes \(artwork, fountain, 4 m\) ;/m);
+      assert.match(call.system, /Being the closest is not enough/);
+    });
+
+    it("↻ on 📍 gets them too", async () => {
+      await gen("B1");
+      mock.queue.push(reply(JSON.stringify({ landmark_name: "Fontaine des Licornes", landmark_city: "Montpellier" })));
+      const { draft } = await postJson("/api/line", { id: id("B1"), index: 0, includeMeta: true, globalContext: "" });
+      assert.ok(mock.calls.at(-1).text.includes(LIST));
+      assert.equal(draft.lines[0].text, "Fontaine des Licornes");
+    });
+
+    it("asks nothing at home, without metadata or a position, or for a place typed by the owner", async () => {
+      assert.equal((await gen("B4")).requests.length, 0, "home");
+      assert.equal((await gen("N9")).requests.length, 0, "no position");
+      const off = await gen("N8", {}, { includeMeta: false });
+      assert.equal(off.requests.length, 0, "metadata off");
+      assert.ok(!/proximité/.test(off.call.text + off.call.system));
+      await postJson("/api/draft", { id: id("N8"), caption: "Ma légende\n📍 Mon lieu" });
+      assert.equal((await gen("N8")).requests.length, 0, "typed place");
+    });
+
+    it("captions without them when the service fails, leaves it alone for a moment, then asks again", async () => {
+      near.fail = true;
+      try {
+        const { draft, requests, call } = await gen("N7");
+        assert.equal(draft.generatedCaption, "Une légende");
+        assert.equal(requests.length, 1);
+        assert.ok(!/proximité/.test(call.text + call.system), "no list, no rule");
+        assert.equal((await gen("N6")).requests.length, 0, "paused");
+      } finally {
+        near.fail = false;
+      }
+      await new Promise((r) => setTimeout(r, 600));
+      assert.equal((await gen("N7")).requests.length, 1, "errors are not cached");
+      assert.equal((await gen("N7")).requests.length, 0, "nothing there: cached");
+    });
+
+    it("OpenStreetMap's nearest street also gives the public place, and an older cached answer is asked again", async () => {
+      const file = path.join(tmp, "places.json");
+      await load([["N5", { lat: 43.61, lon: 3.87 }]]);
+      const { place, call } = await gen("N5");
+      assert.deepEqual([place.text, place.on], ["Place de la Canourgue, Montpellier", false]);
+      assert.ok(!/Rue la plus proche|\b2\b Place/.test(call.text));
+      assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))["43.6100,3.8700,fr"].road, undefined);
     });
   });
 

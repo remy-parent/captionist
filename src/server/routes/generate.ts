@@ -10,6 +10,7 @@ import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
 import { examplesFor } from "../examples.js";
 import { buildLines } from "../lines.js";
+import { findNearby } from "../nearby.js";
 import { findPlace } from "../places.js";
 import { getProfile } from "../profile.js";
 import { currentSession } from "../session.js";
@@ -67,6 +68,7 @@ generateRoutes.post("/generate", async (c) => {
         // The place: typed by the user in the 📍 line wins; else Photos' or GPS, only if metadata is on
         const ownerPlace = existing?.placeSource === "owner" ? existing.place : undefined;
         const found = !ownerPlace && req.includeMeta ? await findPlace(p, lang) : null;
+        const nearby = !ownerPlace && req.includeMeta ? await findNearby(p, lang) : [];
         // The photo's city completes it, only if metadata is on
         const ownerCity = ownerPlace && req.includeMeta ? existing?.city : undefined;
         const place = ownerPlace
@@ -85,6 +87,7 @@ generateRoutes.post("/generate", async (c) => {
           people: withRelations(people),
           names,
           place,
+          nearby,
           globalContext: req.globalContext,
           photoContext,
           date: req.includeMeta ? p.date : null,

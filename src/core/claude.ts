@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import type { NearbyKind, NearbyPlace } from "./place.js";
 import { DEFAULT_TONES, effectiveStyle, normalizeTones, type InfoLine, type Lang, type Style, type Tone } from "../shared/types.js";
 
 export const DEFAULT_MODEL = "claude-haiku-5-5";
@@ -145,6 +146,15 @@ function placeRule(lang: Lang): string {
         "sinon, contente-toi de la ville ou du quartier. Le lieu indiqué par le propriétaire dans son contexte passe toujours avant le lieu détecté.";
 }
 
+/** Rule added when the message lists the landmarks around the photo. */
+function nearbyRule(lang: Lang): string {
+  return lang === "en"
+    ? "Landmarks near the photo are listed in the message. Most of them are not in the picture. Pick one, even a little-known one, only if the image clearly shows it: " +
+        "what you see matches its name and its type. Being the closest is not enough. Then use its exact name from the list. Otherwise ignore the list, in the caption too."
+    : "Des lieux connus proches de la photo sont listés dans le message. La plupart ne sont pas sur l'image. N'en choisis un, même peu connu, que si l'image le montre clairement : " +
+        "ce que tu vois correspond à son nom et à son type. Être le plus proche ne suffit pas. Reprends alors son nom exact dans la liste. Sinon, ignore la liste, dans la légende aussi.";
+}
+
 /** Rule added when the message lists the people in the photo. */
 function peopleRule(lang: Lang, mention: boolean): string {
   return lang === "en"
@@ -227,12 +237,13 @@ export function systemPrompt(
   withDetails = false,
   withPlaceName = false,
   names?: boolean,
+  withNearby = false,
 ): string {
   const voice = examplesSection(lang, examples);
   const mention = names !== false;
   // Left out of the caption like everyone else when people aren't mentioned
   const ownerInPhoto = mention && people.some((p) => p.me);
-  const given = [people.length > 0 ? peopleRule(lang, mention) : "", withPlace ? placeRule(lang) : ""].filter(Boolean).join("\n");
+  const given = [people.length > 0 ? peopleRule(lang, mention) : "", withPlace ? placeRule(lang) : "", withNearby ? nearbyRule(lang) : ""].filter(Boolean).join("\n");
   const used = usedTones(tones);
   const obvious = used.includes("obvious");
   const short = effectiveStyle(style, used) === "short";
@@ -308,6 +319,8 @@ export type DescribeInput = {
   names?: boolean;
   /** Place name: found from GPS (approximate), or given by the owner. */
   place?: { name: string; road?: string; source: "photos" | "gps" | "owner" } | null;
+  /** Landmarks around the photo, closest first: candidates, to be used only if the image shows them. */
+  nearby?: NearbyPlace[];
   globalContext?: string;
   photoContext?: string;
   date?: string | null;
@@ -315,6 +328,17 @@ export type DescribeInput = {
   /** For regeneration: previous caption + user feedback. */
   previous?: string;
   feedback?: string;
+};
+
+const KINDS: Record<Lang, Record<NearbyKind, string>> = {
+  fr: {
+    fountain: "fontaine", artwork: "œuvre d'art", monument: "monument", attraction: "attraction", museum: "musée",
+    viewpoint: "point de vue", historic: "lieu historique", park: "parc", garden: "jardin", square: "place",
+  },
+  en: {
+    fountain: "fountain", artwork: "artwork", monument: "monument", attraction: "attraction", museum: "museum",
+    viewpoint: "viewpoint", historic: "historic site", park: "park", garden: "garden", square: "square",
+  },
 };
 
 const LABELS = {
@@ -328,6 +352,7 @@ const LABELS = {
     road: "Rue la plus proche (ne la nomme que si elle est très connue)",
     placePhotos: "Lieu d'après Photos (le nom peut être dans une autre langue)",
     placeOwner: "Lieu indiqué par le propriétaire",
+    nearby: "Lieux connus à proximité, du plus proche au plus éloigné (pas forcément sur la photo)",
     me: "c'est le propriétaire : « moi »",
     relation: (r: string) => `« ${r} » pour le propriétaire`,
     previous: "Légende précédente",
@@ -347,6 +372,7 @@ const LABELS = {
     road: "Nearest street (only name it if it is famous)",
     placePhotos: "Place from Photos (the name may be in another language)",
     placeOwner: "Place given by the owner",
+    nearby: "Landmarks nearby, closest first (not necessarily in the photo)",
     me: 'the owner: "me"',
     relation: (r: string) => `the owner's "${r}"`,
     previous: "Previous caption",
@@ -358,7 +384,7 @@ const LABELS = {
   },
 } as const;
 
-type ContextInput = Pick<DescribeInput, "lang" | "people" | "place" | "globalContext" | "photoContext" | "date" | "location">;
+type ContextInput = Pick<DescribeInput, "lang" | "people" | "place" | "nearby" | "globalContext" | "photoContext" | "date" | "location">;
 
 /** What is known about the photo, one item per line. */
 function contextLines(input: ContextInput): string[] {
@@ -376,6 +402,10 @@ function contextLines(input: ContextInput): string[] {
   }
   if (input.place?.name) lines.push(`${{ owner: L.placeOwner, photos: L.placePhotos, gps: L.placeGps }[input.place.source]} : ${input.place.name}`);
   if (input.place?.road) lines.push(`${L.road} : ${input.place.road}`);
+  if (input.nearby?.length) {
+    const list = input.nearby.map((n) => `${n.name} (${n.kinds.map((k) => KINDS[input.lang][k]).join(", ")}, ${n.meters} m)`);
+    lines.push(`${L.nearby} : ${list.join(" ; ")}`);
+  }
   if (input.date) {
     const date = new Date(input.date).toLocaleDateString(L.locale, { day: "numeric", month: "long", year: "numeric" });
     lines.push(`${L.date} : ${date}`);
@@ -605,6 +635,7 @@ export async function describeImage(client: Anthropic, model: string, input: Des
       input.withDetails,
       withPlaceName,
       input.names,
+      Boolean(input.nearby?.length),
     );
     const format = withPlaceName ? PLACE_NAME_FORMAT : input.withDetails ? DETAILS_FORMAT : CAPTION_FORMAT;
     const text = await ask(client, model, system, format, input.imageBase64, userText(input), "caption");

@@ -6,6 +6,7 @@ import { lineName, linkFor, mapsUrl, replaceLine, toggleLine, withCity, type Tex
 import { cleanPlace, type DraftDto, type EditLineRequest, type InfoLine, type LineResponse, type RefreshLineRequest } from "../../shared/types.js";
 import { MODEL } from "../config.js";
 import { buildLines, checkPlaceArticle, sameWords } from "../lines.js";
+import { findNearby } from "../nearby.js";
 import { findPlace } from "../places.js";
 import { currentSession, type SessionPhoto } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
@@ -159,6 +160,7 @@ lineRoutes.post("/line", async (c) => {
 
   const lang = draft.lang ?? "fr";
   const found = req.includeMeta ? await findPlace(photo, lang) : null;
+  const nearby = req.includeMeta && draft.placeSource !== "owner" ? await findNearby(photo, lang) : [];
   const tried = [...(line.tried ?? []), lineName(line)].filter(Boolean);
   const avoid = [...tried];
   const same = line.kind === "place" ? samePlace : sameWords;
@@ -180,6 +182,7 @@ lineRoutes.post("/line", async (c) => {
           : found
             ? { name: found.name, road: found.road, source: found.source }
             : null,
+      nearby,
       location: req.includeMeta ? photo.location : null,
       avoid,
       others: others.map((l) => `${l.emoji} ${lineName(l)}`),
