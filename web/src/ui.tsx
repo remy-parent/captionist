@@ -139,7 +139,7 @@ export function Section({ title, summary, open, onToggle, children }: { title: s
   );
 }
 
-/** The slim bar at the top of every screen: the steps in the middle, the actions and the archive on the right. `step` is null in the archive. */
+/** The slim bar at the top of every screen: the steps in the middle, the actions and "History" (the archive) on the right. `step` is null in the archive. */
 export function Header({ step, onStep, onArchive, children }: { step: Step | null; onStep: (step: Step) => void; onArchive: () => void; children?: ReactNode }) {
   const steps: [Step, string][] = [
     ["select", "Select"],
@@ -164,9 +164,9 @@ export function Header({ step, onStep, onArchive, children }: { step: Step | nul
       </nav>
       <div className="topbar-right">
         {children}
-        <button type="button" className="archive-button" aria-label="Archive" title="Archive" aria-current={step === null ? "page" : undefined} onClick={onArchive}>
+        <button type="button" className="archive-button" aria-label="History" title="History" aria-current={step === null ? "page" : undefined} onClick={onArchive}>
           <Icon name="clock" size={15} width={2.2} />
-          <span className="wide-only">Archive</span>
+          <span className="wide-only">History</span>
         </button>
       </div>
     </header>

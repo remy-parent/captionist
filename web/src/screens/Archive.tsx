@@ -33,7 +33,7 @@ function byDay(entries: ArchiveEntryDto[]): { day: Date; entries: ArchiveEntryDt
   return groups;
 }
 
-/** Every caption written to Photos, newest first. Mounted again each time it is opened, so new writes show up. */
+/** The "History" screen: every caption written to Photos, newest first. Mounted again each time it is opened, so new writes show up. */
 export function Archive({ onBack }: { onBack: () => void }) {
   const [entries, setEntries] = useState<ArchiveEntryDto[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -88,8 +88,8 @@ export function Archive({ onBack }: { onBack: () => void }) {
     return (
       <main className="archive" aria-busy={error === null}>
         <div className="grow">
-          <h1 className="title">Archive</h1>
-          {error === null ? <p className="sr-only" role="status">Loading the archive…</p> : null}
+          <h1 className="title">History</h1>
+          {error === null ? <p className="sr-only" role="status">Loading the history…</p> : null}
         </div>
         {error === null ? (
           <ul className="archive-group" aria-hidden="true">
@@ -102,7 +102,7 @@ export function Archive({ onBack }: { onBack: () => void }) {
           </ul>
         ) : (
           <div className="archive-more" role="alert">
-            <p className="error">The archive couldn't be loaded: {error}</p>
+            <p className="error">The history couldn't be loaded: {error}</p>
             <Pill onClick={() => void loadFirst()}>Retry</Pill>
           </div>
         )}
@@ -124,7 +124,7 @@ export function Archive({ onBack }: { onBack: () => void }) {
     <main className="archive">
       <div className="archive-head">
         <div className="grow">
-          <h1 className="title">Archive</h1>
+          <h1 className="title">History</h1>
           <p>{captions(total)}<span className="wide-only"> written to Photos</span>, newest first.</p>
         </div>
         <Pill title="A blank line separates the captions" onClick={() => copyText("all", entries.map((e) => e.caption).join("\n\n"))}>
@@ -166,7 +166,7 @@ export function Archive({ onBack }: { onBack: () => void }) {
             {loading ? <><span className="spinner spinner-sm" aria-hidden="true" /> Loading…</> : `Show ${Math.min(PAGE, total - entries.length)} more`}
           </Pill>
         ) : null}
-        <p>Kept on this Mac only. Undoing a write removes it from the archive.</p>
+        <p>Kept on this Mac only. Undoing a write removes it from the history.</p>
       </div>
 
       <textarea ref={buffer} className="copy-buffer" readOnly tabIndex={-1} aria-hidden="true" />

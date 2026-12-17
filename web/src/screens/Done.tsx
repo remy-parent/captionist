@@ -90,7 +90,7 @@ export function Done({ photos, busy, onUndo, onReview, onArchive }: Props) {
             saved, you can resume later.
           </p>
         ) : null}
-        <Pill size="sm" kind="link" onClick={onArchive}>See the archive</Pill>
+        <Pill size="sm" kind="link" onClick={onArchive}>See the history</Pill>
       </div>
 
       {/* Holds every caption so it can be selected for ⌘C if the clipboard API is refused */}
