@@ -18,7 +18,7 @@ draftRoutes.post("/draft", async (c) => {
     // The checked lines are part of the text: work out which are still there, and the links of renamed ones
     const { text, lines } = settleText(body.caption, current.lines ?? [], current.lang ?? "fr", current.city);
     patch.caption = text;
-    if (lines.length > 0) patch.lines = lines;
+    patch.lines = lines;
     // A place typed in the 📍 line is the owner's: later captions use it instead of GPS
     const place = lines.find((l) => l.kind === "place");
     const before = current.lines?.find((l) => l.kind === "place");

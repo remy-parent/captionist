@@ -245,21 +245,39 @@ export function PeopleEditor({
 }
 
 /** The name of a line under the caption: click to edit, Enter or leaving the field confirms, Escape cancels. */
-export function LineName({ value, allowEmpty, onConfirm }: { value: string; allowEmpty: boolean; onConfirm: (name: string) => void }) {
+export function LineName({
+  value,
+  placeholder,
+  allowEmpty,
+  onConfirm,
+}: {
+  value: string;
+  /** Shown when there is no value yet. */
+  placeholder: string;
+  allowEmpty: boolean;
+  onConfirm: (name: string) => void;
+}) {
   const [text, setText] = useState<string | null>(null);
   const cancelled = useRef(false);
 
   if (text === null) {
     return (
-      <button type="button" className="line-name" title="Click to edit" aria-label={`Edit ${value}`} onClick={() => setText(value)}>
-        {value}
+      <button
+        type="button"
+        className={value ? "line-name" : "line-name line-empty"}
+        title={value ? "Click to edit" : "Click to fill in"}
+        aria-label={value ? `Edit ${value}` : placeholder}
+        onClick={() => setText(value)}
+      >
+        {value || placeholder}
       </button>
     );
   }
   return (
     <input
       className="line-input"
-      aria-label={`New name for ${value}`}
+      aria-label={value ? `New name for ${value}` : placeholder}
+      placeholder={placeholder}
       autoFocus
       value={text}
       onFocus={(e) => {

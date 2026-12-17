@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
 import { proposeLine } from "../../core/claude.js";
-import { lineName, linkFor, mapsUrl, replaceLine, toggleLine, withCity, type TextAndLines } from "../../shared/lines.js";
+import { isEmptyLine, lineName, linkFor, mapsUrl, replaceLine, toggleLine, withCity, type TextAndLines } from "../../shared/lines.js";
 import { cleanPlace, type DraftDto, type EditLineRequest, type InfoLine, type LineResponse, type RefreshLineRequest } from "../../shared/types.js";
 import { MODEL } from "../config.js";
 import { buildLines, checkPlaceArticle, sameWords } from "../lines.js";
@@ -68,14 +68,13 @@ async function setPlace(photo: SessionPhoto, index: number, line: InfoLine, name
   if (checked) {
     const at = next.lines.findIndex((l) => l.kind === "wiki");
     const old = next.lines[at];
-    if (article && old) {
+    if (old?.on && old.text && !old.url) {
+      // The user's own title, just typed: theirs stays
+      message = "Your 📜 title has no link yet: click its ↻.";
+    } else if (article && old) {
       const { paused, ...wiki } = old;
       next = replaceLine(next.text, next.lines, at, { ...wiki, text: "", url: article });
-      if (paused) next = toggleLine(next.text, next.lines, at, true);
-    } else if (article) {
-      const to = next.lines.filter((l) => l.kind === "place" || l.kind === "fact").length;
-      const wiki: InfoLine = { kind: "wiki", emoji: "📜", text: "", url: article, on: false };
-      next = toggleLine(next.text, [...next.lines.slice(0, to), wiki, ...next.lines.slice(to)], to, true);
+      if (paused || isEmptyLine(old)) next = toggleLine(next.text, next.lines, at, true);
     } else {
       message = "No Wikipedia page found for this place.";
       if (old?.on) {
@@ -89,7 +88,31 @@ async function setPlace(photo: SessionPhoto, index: number, line: InfoLine, name
   return { draft: await saveLines(current, photo.id, next, { place: cleanPlace(name), placeSource: "owner", city }), message };
 }
 
-// The user's own name for one line. Its link is rebuilt; Claude isn't asked.
+/** Any other line from the user's own text, with its link: built here, or a Wikipedia page that exists. Claude isn't asked. */
+async function setText(id: string, draft: DraftDto, index: number, line: InfoLine, text: string): Promise<LineResponse | null> {
+  const lang = draft.lang ?? "fr";
+  const edited: InfoLine = { ...line, text, url: linkFor(line, text, lang) };
+  if (line.kind === "wiki") {
+    // A title, or the address of a page; only a page that exists
+    const title = /^https?:\/\/\S+\/wiki\/\S+$/.test(text) ? lineName({ ...line, text: "", url: text }) : text;
+    const titleLang = text.startsWith("https://en.") ? "en" : lang;
+    let url: string | null;
+    try {
+      url = await findArticle(title, titleLang, lang, { name: "", city: "" });
+    } catch {
+      return { draft, message: "Wikipedia couldn't be reached. Try again." };
+    }
+    if (!url) return { draft, message: `No Wikipedia page called “${title}”.` };
+    Object.assign(edited, { text: "", url, paused: undefined });
+  }
+  const current = unchanged(line, id, index);
+  if (!current) return null;
+  const old = lineName(line);
+  if (old && !sameWords(old, lineName(edited))) edited.tried = [...(line.tried ?? []), old].slice(-MAX_TRIED);
+  return { draft: await saveLines(current, id, replaceLine(current.caption, current.lines ?? [], index, edited)) };
+}
+
+// The user's own text for one line. Its link is rebuilt; Claude isn't asked.
 lineRoutes.post("/line/edit", async (c) => {
   const req = await c.req.json<EditLineRequest>();
   const photo = currentSession()?.photos.find((p) => p.id === req.id);
@@ -106,44 +129,22 @@ lineRoutes.post("/line/edit", async (c) => {
     const current = unchanged(line, req.id, req.index);
     if (!current) return c.json({ error: CHANGED }, 409);
     const off = toggleLine(current.caption, current.lines ?? [], req.index, false);
-    const back = found?.spot ? [{ ...line, text: found.spot, url: mapsUrl(found.spot), on: false }] : [];
-    const next = { text: off.text, lines: [...off.lines.slice(0, req.index), ...back, ...off.lines.slice(req.index + 1)] };
+    const back: InfoLine = { ...line, text: found?.spot ?? "", url: found?.spot ? mapsUrl(found.spot) : undefined, on: false };
+    const next = { text: off.text, lines: off.lines.map((l, i) => (i === req.index ? back : l)) };
     return c.json<LineResponse>({ draft: await saveLines(current, req.id, next, { place: "", placeSource: "gps" }) });
   }
 
+  const result =
+    line.kind === "place" ? await setPlace(photo, req.index, line, text, req.includeMeta) : await setText(req.id, draft, req.index, line, text);
+  if (!result) return c.json({ error: CHANGED }, 409);
+  if (result.draft === draft) return c.json<LineResponse>(result); // no such page: nothing changed
   // Typed by the user: they want it in the caption
-  const checkIt = (id: string, d: DraftDto) => {
-    const { text: caption, lines: checked } = toggleLine(d.caption, d.lines ?? [], req.index, true);
-    return saveLines(d, id, { text: caption, lines: checked });
-  };
-  if (line.kind === "place") {
-    const result = await setPlace(photo, req.index, line, text, req.includeMeta);
-    if (!result) return c.json({ error: CHANGED }, 409);
-    return c.json<LineResponse>({ ...result, draft: await checkIt(req.id, result.draft) });
-  }
-  const edited: InfoLine = { ...line, text, url: linkFor(line, text, lang) };
-  if (line.kind === "wiki") {
-    // A title, or the address of a page; only a page that exists
-    const title = /^https?:\/\/\S+\/wiki\/\S+$/.test(text) ? lineName({ ...line, text: "", url: text }) : text;
-    const titleLang = text.startsWith("https://en.") ? "en" : lang;
-    let url: string | null;
-    try {
-      url = await findArticle(title, titleLang, lang, { name: "", city: "" });
-    } catch {
-      return c.json<LineResponse>({ draft, message: "Wikipedia couldn't be reached. Try again." });
-    }
-    if (!url) return c.json<LineResponse>({ draft, message: `No Wikipedia page called “${title}”.` });
-    Object.assign(edited, { text: "", url, paused: undefined });
-  }
-  const current = unchanged(line, req.id, req.index);
-  if (!current) return c.json({ error: CHANGED }, 409);
-  const old = lineName(line);
-  if (old && !sameWords(old, lineName(edited))) edited.tried = [...(line.tried ?? []), old].slice(-MAX_TRIED);
-  const saved = await saveLines(current, req.id, replaceLine(current.caption, current.lines ?? [], req.index, edited));
-  return c.json<LineResponse>({ draft: await checkIt(req.id, saved) });
+  const { text: caption, lines } = toggleLine(result.draft.caption, result.draft.lines ?? [], req.index, true);
+  return c.json<LineResponse>({ ...result, draft: await saveLines(result.draft, req.id, { text: caption, lines }) });
 });
 
-// Another proposal for one line. The caption, the other lines and the checkbox don't change.
+// Another proposal for one line. The caption, the other lines and the checkbox don't change. An empty line gets its
+// first proposal, checked like at generation.
 lineRoutes.post("/line", async (c) => {
   const req = await c.req.json<RefreshLineRequest>();
   const photo = currentSession()?.photos.find((p) => p.id === req.id);
@@ -156,15 +157,23 @@ lineRoutes.post("/line", async (c) => {
     const result = await setPlace(photo, req.index, line, line.text, req.includeMeta);
     return result ? c.json<LineResponse>(result) : c.json({ error: CHANGED }, 409);
   }
+  // A title or a dish typed by the user, still without its link
+  if ((line.kind === "wiki" || line.kind === "recipe") && line.text && !line.url) {
+    const result = await setText(req.id, draft, req.index, line, line.text);
+    return result ? c.json<LineResponse>(result) : c.json({ error: CHANGED }, 409);
+  }
   if (!process.env.ANTHROPIC_API_KEY) return c.json({ error: "ANTHROPIC_API_KEY is missing: set it before starting the server." }, 400);
 
   const lang = draft.lang ?? "fr";
   const found = req.includeMeta ? await findPlace(photo, lang) : null;
   const nearby = req.includeMeta && draft.placeSource !== "owner" ? await findNearby(photo, lang) : [];
+  const empty = isEmptyLine(line);
+  // The photo's own place can only fill an empty line: otherwise it was already proposed
+  const spot = empty && line.kind === "place" ? (found?.spot ?? "") : "";
   const tried = [...(line.tried ?? []), lineName(line)].filter(Boolean);
   const avoid = [...tried];
   const same = line.kind === "place" ? samePlace : sameWords;
-  const others = (draft.lines ?? []).filter((l) => l !== line);
+  const others = (draft.lines ?? []).filter((l) => l !== line && !isEmptyLine(l));
   const imageBase64 = (await readFile(photo.fullPath)).toString("base64");
   anthropic ??= new Anthropic();
 
@@ -188,18 +197,19 @@ lineRoutes.post("/line", async (c) => {
       others: others.map((l) => `${l.emoji} ${lineName(l)}`),
     });
     const value = { place: details.landmarkName, fact: details.funFact, wiki: details.wikiTitle, recipe: details.foodName, extra: details.extras[0]?.text ?? "" }[line.kind];
-    if (!value) break; // nothing else to propose
-    // `found` only for its street: without a landmark there is nothing new to show
-    const built = (await buildLines(details, { lang, found: found && { ...found, spot: "" } })).find((l) => l.kind === line.kind);
+    if (!value && !spot) break; // nothing else to propose
+    // `found` is also there for its street
+    const built = (await buildLines(details, { lang, found: found && { ...found, spot } })).find((l) => l.kind === line.kind);
     const taken = built?.kind === "extra" && others.some((l) => l.emoji === built.emoji);
     if (built && !taken && !avoid.some((v) => same(v, lineName(built)))) next = built;
-    else avoid.push(value);
+    else if (value) avoid.push(value);
   }
-  if (!next) return c.json<LineResponse>({ draft, message: "Nothing else to propose." });
+  if (!next) return c.json<LineResponse>({ draft, message: empty ? "Nothing to propose: Claude isn't sure of anything here." : "Nothing else to propose." });
 
   // Saved edits made in the meantime are kept; if this very line changed, the user's version wins
   const current = unchanged(line, req.id, req.index);
   if (!current) return c.json({ error: CHANGED }, 409);
   const replaced = replaceLine(current.caption, current.lines ?? [], req.index, { ...next, on: line.on, tried: tried.slice(-MAX_TRIED) });
-  return c.json<LineResponse>({ draft: await saveLines(current, req.id, replaced) });
+  const result = empty && next.on ? toggleLine(replaced.text, replaced.lines, req.index, true) : replaced;
+  return c.json<LineResponse>({ draft: await saveLines(current, req.id, result) });
 });

@@ -106,9 +106,11 @@ function detailsRule(lang: Lang, withPlaceName: boolean): string {
           'otherwise leave it empty ("" or []). Nothing is better than something wrong. Never write a URL or a web address: the app builds the links.',
         "- landmark_name, landmark_city: a landmark, monument or famous artwork visible in the photo, and its city, only if the image and the context make you sure of it. " +
           "A street only if it is world-famous, like the Champs-Élysées; never an ordinary street.",
-        "- fun_fact: one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place or the subject. Never about the people.",
+        "- fun_fact: one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place, or simply what the photo shows: " +
+          "a metro, an animal, a dish, an object, a sport. It doesn't need a landmark: for a photo in the Paris metro, a fact about the Paris metro. " +
+          "If you give a Wikipedia article, look for a fact on the same subject. Empty only if you aren't sure of any. Never about the people.",
         "- wiki_title, wiki_lang: the exact title of a Wikipedia article and its language (en or fr, preferably en). If there is a landmark, it is that landmark's article; " +
-          "otherwise the main subject's, if it deserves one. Never a person in the photo.",
+          "otherwise the main subject's or the place's, if it deserves one. Never a person in the photo.",
         "- food_name: the dish clearly visible in the photo, in English, if it is something people cook.",
         "- extras: at most 2 other really useful lines, each with one emoji and a short text, on a subject not covered above. Most often, none.",
         ...(withPlaceName
@@ -123,9 +125,11 @@ function detailsRule(lang: Lang, withPlaceName: boolean): string {
           'sinon laisse-le vide ("" ou []). Mieux vaut rien qu\'une erreur. N\'écris jamais d\'URL ni d\'adresse web : c\'est l\'application qui construit les liens.',
         "- landmark_name, landmark_city : un monument, un lieu célèbre ou une œuvre connue visible sur la photo, et sa ville, seulement si l'image et le contexte te rendent sûr de toi. " +
           "Une rue seulement si elle est très connue, comme les Champs-Élysées ; jamais une rue ordinaire.",
-        "- fun_fact : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu ou le sujet. Jamais sur les personnes.",
+        "- fun_fact : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu, ou simplement ce que montre la photo : " +
+          "un métro, un animal, un plat, un objet, un sport. Pas besoin d'un monument : pour une photo dans le métro de Paris, un fait sur le métro de Paris. " +
+          "Si tu donnes un article Wikipédia, cherche un fait sur le même sujet. Vide seulement si tu n'es sûr d'aucun. Jamais sur les personnes.",
         "- wiki_title, wiki_lang : le titre exact d'un article Wikipédia et sa langue (fr ou en, de préférence fr). S'il y a un monument, c'est l'article de ce monument ; " +
-          "sinon celui du sujet principal, s'il le mérite. Jamais une personne présente sur la photo.",
+          "sinon celui du sujet principal ou du lieu, s'il le mérite. Jamais une personne présente sur la photo.",
         "- food_name : le plat clairement visible sur la photo, en français, si c'est quelque chose qui se cuisine.",
         "- extras : au maximum 2 autres lignes vraiment utiles, chacune avec un emoji et un texte court, sur un sujet pas encore couvert. Le plus souvent, aucune.",
         ...(withPlaceName
@@ -667,35 +671,42 @@ const LINE_FIELDS = {
   extra: ["extras"],
 } as const satisfies Record<InfoLine["kind"], readonly (keyof typeof DETAILS_FORMAT.schema.properties)[]>;
 
+/** What to look for. The parts in braces are left out for a first proposal. */
 const LINE_TEXT: Record<Lang, Record<InfoLine["kind"], string>> = {
   fr: {
     place:
-      "un autre monument, lieu célèbre ou œuvre connue, visible sur la photo ou tout près (landmark_name), et sa ville (landmark_city). " +
+      "un {autre }monument, lieu célèbre ou œuvre connue, visible sur la photo ou tout près (landmark_name), et sa ville (landmark_city). " +
       "Une rue seulement si elle est très connue, comme les Champs-Élysées ; jamais une rue ordinaire",
-    fact: "une autre anecdote (fun_fact) : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu ou le sujet, jamais sur les personnes",
+    fact:
+      "une {autre }anecdote (fun_fact) : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu, " +
+      "ou simplement ce que montre la photo (un métro, un animal, un plat, un objet), jamais sur les personnes",
     wiki:
-      "un autre article Wikipédia utile sur ce qu'on voit ou sur le lieu : son titre exact (wiki_title) et sa langue (wiki_lang, de préférence fr), jamais sur une personne présente. " +
+      "un {autre }article Wikipédia utile sur ce qu'on voit ou sur le lieu : son titre exact (wiki_title) et sa langue (wiki_lang, de préférence fr), jamais sur une personne présente. " +
       "Si c'est l'article d'un monument, donne aussi son nom et sa ville",
-    recipe: "un autre plat visible sur la photo, ou un autre nom plus précis du même plat (food_name), en français",
-    extra: "une autre ligne utile (un seul élément dans extras : un emoji et un texte court), sur un sujet que les autres lignes ne couvrent pas",
+    recipe: "un {autre }plat visible sur la photo{, ou un autre nom plus précis du même plat} (food_name), en français",
+    extra: "une {autre }ligne utile (un seul élément dans extras : un emoji et un texte court), sur un sujet que les autres lignes ne couvrent pas",
   },
   en: {
     place:
-      "another landmark, monument or famous artwork, visible in the photo or right next to it (landmark_name), and its city (landmark_city). " +
+      "a{nother} landmark, monument or famous artwork, visible in the photo or right next to it (landmark_name), and its city (landmark_city). " +
       "A street only if it is world-famous, like the Champs-Élysées; never an ordinary street",
-    fact: "another fun fact (fun_fact): one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place or the subject, never about the people",
+    fact:
+      "a{nother} fun fact (fun_fact): one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place, " +
+      "or simply what the photo shows (a metro, an animal, a dish, an object), never about the people",
     wiki:
-      "another useful Wikipedia article about what the photo shows or about the place: its exact title (wiki_title) and language (wiki_lang, preferably en), never about a person in the photo. " +
+      "a{nother} useful Wikipedia article about what the photo shows or about the place: its exact title (wiki_title) and language (wiki_lang, preferably en), never about a person in the photo. " +
       "If it is a landmark's article, also give the landmark's name and city",
-    recipe: "another dish visible in the photo, or another more precise name for the same dish (food_name), in English",
-    extra: "another useful line (a single item in extras: one emoji and a short text), on a subject the other lines don't cover",
+    recipe: "a{nother} dish visible in the photo{, or another more precise name for the same dish} (food_name), in English",
+    extra: "a{nother} useful line (a single item in extras: one emoji and a short text), on a subject the other lines don't cover",
   },
 };
 
-/** Another proposal for one line under the caption. Its field is empty when Claude has nothing else it is sure of. */
+/** Another proposal for one line under the caption, or the first one (nothing to avoid). Its field is empty when Claude isn't sure of any. */
 export async function proposeLine(client: Anthropic, model: string, kind: InfoLine["kind"], input: ProposeInput): Promise<Details> {
   const { lang } = input;
   const fields = LINE_FIELDS[kind];
+  const first = input.avoid.length === 0;
+  const wanted = LINE_TEXT[lang][kind].replace(/\{([^}]*)\}/g, first ? "" : "$1");
   const { properties } = DETAILS_FORMAT.schema;
   const format = {
     type: "json_schema",
@@ -709,17 +720,17 @@ export async function proposeLine(client: Anthropic, model: string, kind: InfoLi
   const list = (title: string, values: string[]) => (values.length > 0 ? [`${title}\n${values.map((v) => `- ${v}`).join("\n")}`] : []);
   const system =
     lang === "en"
-      ? `You suggest one line of information to go under a photo's caption. Find ${LINE_TEXT.en[kind]}. ` +
+      ? `You suggest one line of information to go under a photo's caption. Find ${wanted}. ` +
         'Answer only if you are sure; otherwise leave the fields empty ("" or []). Nothing is better than something wrong. ' +
         "Never repeat an earlier proposal, even reworded. Never write a URL or a web address: the app builds the links."
-      : `Tu proposes une ligne d'information à mettre sous la légende d'une photo. Trouve ${LINE_TEXT.fr[kind]}. ` +
+      : `Tu proposes une ligne d'information à mettre sous la légende d'une photo. Trouve ${wanted}. ` +
         'Réponds seulement si tu es sûr de toi ; sinon laisse les champs vides ("" ou []). Mieux vaut rien qu\'une erreur. ' +
         "Ne répète jamais une proposition déjà faite, même reformulée. N'écris jamais d'URL ni d'adresse web : c'est l'application qui construit les liens.";
   const text = [
     ...contextLines(input),
     ...list(lang === "en" ? "Other lines under the caption:" : "Autres lignes sous la légende :", input.others),
     ...list(lang === "en" ? "Already proposed, to avoid:" : "Déjà proposé, à éviter :", input.avoid),
-    lang === "en" ? "Propose something else for this photo." : "Propose autre chose pour cette photo.",
+    lang === "en" ? `Propose something${first ? "" : " else"} for this photo.` : first ? "Fais une proposition pour cette photo." : "Propose autre chose pour cette photo.",
   ].join("\n");
   return cleanDetails(parseObject(await ask(client, model, system, format, input.imageBase64, text, "proposal")), lang);
 }

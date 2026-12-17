@@ -17,6 +17,24 @@ export const withCity = (name: string, city?: string): string =>
 export const recipeUrl = (food: string, lang: Lang): string =>
   `https://www.google.com/search?q=${encodeQuery(lang === "en" ? `${food} recipe` : `recette ${food}`)}`;
 
+/** The lines every draft has, in order, even when there is nothing to say: the user can fill them in. */
+const STANDARD = [
+  { kind: "place", emoji: "📍" },
+  { kind: "fact", emoji: "🧐" },
+  { kind: "wiki", emoji: "📜" },
+  { kind: "recipe", emoji: "🍽️" },
+] as const;
+
+/** Nothing proposed or typed yet: shown with a placeholder, never checked, never in the text. */
+export const isEmptyLine = (l: InfoLine): boolean => !l.text && !l.url;
+
+/** The four standard lines, empty where there is none, then the extras. The same array if nothing is missing. */
+export function standardLines(lines: InfoLine[] = []): InfoLine[] {
+  const standard = STANDARD.map(({ kind, emoji }): InfoLine => lines.find((l) => l.kind === kind) ?? { kind, emoji, text: "", on: false });
+  const all = [...standard, ...lines.filter((l) => !standard.includes(l))];
+  return all.length === lines.length && all.every((l, i) => l === lines[i]) ? lines : all;
+}
+
 const body = (l: Pick<InfoLine, "text" | "url">): string => [l.text, l.url].filter(Boolean).join(" : ");
 export const formatLine = (l: InfoLine): string => `${l.emoji} ${body(l)}`;
 
@@ -24,8 +42,7 @@ export const formatLine = (l: InfoLine): string => `${l.emoji} ${body(l)}`;
 export const composeText = (caption: string, lines: InfoLine[]): string =>
   [caption, ...lines.filter((l) => l.on).map(formatLine)].join("\n");
 
-const PLACE = "📍";
-const BUILT_IN = [PLACE, "🧐", "📜", "🍽️"];
+const BUILT_IN = STANDARD.map((l) => l.emoji);
 
 /** What follows `emoji` at the start of a row; null if the row starts with something else. */
 function afterEmoji(row: string, emoji: string): string | null {
@@ -54,9 +71,15 @@ function matchRows(rows: string[], lines: InfoLine[]): (number | undefined)[] {
       found[r] = i;
       taken.add(i);
     });
-  pass((row, line) => row.trim() === formatLine(line).trim());
-  // Edited by the user: recognized by its emoji (a caption may itself start with the emoji of an extra)
-  pass((row, line, r) => (r > 0 || line.kind !== "extra") && afterEmoji(row, line.emoji) !== null);
+  pass((row, line) => !isEmptyLine(line) && row.trim() === formatLine(line).trim());
+  // Edited or typed by the user: recognized by its emoji. The first row is the caption, which may itself start with
+  // the emoji of an extra or of an empty line, or be a single emoji.
+  pass((row, line, r) => {
+    const rest = afterEmoji(row, line.emoji);
+    if (rest === null) return false;
+    if (r > 0) return rest !== "" || line.kind !== "extra";
+    return rest !== "" && line.kind !== "extra" && (line.kind === "place" || !isEmptyLine(line));
+  });
   return found;
 }
 
@@ -81,11 +104,13 @@ export const linkFor = (line: InfoLine, text: string, lang: Lang, city?: string)
 
 /**
  * After the user edited the text: a line no longer there is unchecked, an edited one keeps the user's version.
- * A renamed place or dish gets a new link, unless the user removed or replaced the link. A typed "📍 name" becomes
- * a place line. Everything else in the text is left as is.
+ * A renamed place or dish gets a new link, unless the user removed or replaced the link. A typed "📍 name" fills the
+ * empty line. An emoji left without its text is removed. Everything else in the text is left as is.
  */
-export function settleText(text: string, lines: InfoLine[], lang: Lang, city?: string): TextAndLines {
+export function settleText(text: string, before: InfoLine[], lang: Lang, city?: string): TextAndLines {
+  const lines = standardLines(before);
   const rows = text.split("\n");
+  const bare = new Set<number>();
   const found = matchRows(rows, lines);
   const next = lines.map((line): InfoLine => ({ ...line, on: false }));
   rows.forEach((row, r) => {
@@ -97,12 +122,16 @@ export function settleText(text: string, lines: InfoLine[], lang: Lang, city?: s
       return;
     }
     const rest = afterEmoji(row, old.emoji) ?? "";
+    if (!rest) {
+      bare.add(r);
+      return;
+    }
     const typed = parseBody(rest);
     const retyped = !old.on && !typed.url && Boolean(old.url);
     let url = typed.url;
     if (typed.text === old.text) {
       if (retyped) url = old.url;
-    } else if (typed.text && (retyped || (old.url && typed.url === old.url))) {
+    } else if (typed.text && (retyped || (isEmptyLine(old) && !typed.url) || (old.url && typed.url === old.url))) {
       url = linkFor(old, typed.text, lang, city) ?? typed.url;
     }
     const edited = { ...old, text: typed.text, url, on: true };
@@ -110,22 +139,13 @@ export function settleText(text: string, lines: InfoLine[], lang: Lang, city?: s
     // Not our format: kept word for word
     next[i] = url === typed.url && body(edited) !== rest ? { ...edited, text: rest, url: undefined } : edited;
   });
-  if (!lines.some((l) => l.kind === "place")) {
-    const r = rows.findIndex((row) => afterEmoji(row, PLACE));
-    const typed = parseBody(afterEmoji(rows[r] ?? "", PLACE) ?? "");
-    if (typed.text) {
-      const place: InfoLine = { kind: "place", emoji: PLACE, text: typed.text, url: typed.url ?? mapsUrl(withCity(typed.text, city)), on: true };
-      if (!typed.url) rows[r] = formatLine(place);
-      next.unshift(place);
-    }
-  }
-  return { text: rows.join("\n"), lines: next };
+  return { text: rows.filter((_, r) => !bare.has(r)).join("\n"), lines: next };
 }
 
-/** Checks (adds at its place) or unchecks (removes) one line. */
+/** Checks (adds at its place) or unchecks (removes) one line. An empty line can't be checked. */
 export function toggleLine(text: string, lines: InfoLine[], index: number, on: boolean): TextAndLines {
   const line = lines[index];
-  if (!line) return { text, lines };
+  if (!line || (on && isEmptyLine(line))) return { text, lines };
   const rows = text.split("\n");
   const found = matchRows(rows, lines);
   const at = found.indexOf(index);
@@ -163,14 +183,20 @@ export function wikiTitle(url: string | undefined): string {
 /** What a line says, in words: shown and edited on the review screen, and sent to Claude to avoid repeats. */
 export const lineName = (line: InfoLine): string => line.text || wikiTitle(line.url);
 
-/** Drafts saved when the lines were stored beside the caption (no `kind`): puts the checked ones into the text. */
+/**
+ * Drafts saved by earlier versions. Lines stored beside the caption (no `kind`): puts the checked ones into the text.
+ * Lines missing: adds the empty ones.
+ */
 export function upgradeDraft<D extends { caption: string; lines?: InfoLine[] }>(draft: D): D {
-  if (!draft.lines?.some((l) => !l.kind)) return draft;
+  if (!draft.lines?.some((l) => !l.kind)) {
+    const lines = standardLines(draft.lines);
+    return lines === draft.lines ? draft : { ...draft, lines };
+  }
   const kinds: Record<string, InfoLine["kind"]> = { "📍": "place", "🧐": "fact", "📜": "wiki", "🍽️": "recipe" };
   const lines = draft.lines.map((l): InfoLine => {
     const kind = kinds[l.emoji] ?? "extra";
     // Some of these links had the photo's position
     return { ...l, kind, url: kind === "place" && /query=-?[\d.]+%2C-?[\d.]+$/.test(l.url ?? "") ? mapsUrl(l.text) : l.url };
   });
-  return { ...draft, caption: composeText(draft.caption, lines), lines };
+  return { ...draft, caption: composeText(draft.caption, lines), lines: standardLines(lines) };
 }

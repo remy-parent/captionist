@@ -33,7 +33,7 @@ export function normalizeTones(value: unknown): Tone[] {
 export type InfoLine = {
   kind: "place" | "fact" | "wiki" | "recipe" | "extra";
   emoji: string;
-  /** Empty when the line is only a link (Wikipedia). */
+  /** Empty when the line is only a link (Wikipedia). No text and no link: an empty line, for the user to fill in. */
   text: string;
   url?: string;
   /** Checked: the line is in the caption text. */
@@ -47,7 +47,7 @@ export type InfoLine = {
 export type DraftDto = {
   /** The whole text, checked lines included: written to Photos and copied as is. */
   caption: string;
-  /** Lines proposed under the caption, in order (missing in older drafts = none). */
+  /** Lines under the caption, in order: 📍, 🧐, 📜 and 🍽️, always there but maybe empty, then the extras. */
   lines?: InfoLine[];
   status: DraftStatus;
   /** Context entered for this photo at generation time. */
@@ -184,7 +184,7 @@ export type DraftPatch = {
   photoContext?: string;
 };
 
-/** "Propose another" for one line of a draft. */
+/** "Propose another" for one line of a draft, or a first proposal if it is empty. */
 export type RefreshLineRequest = { id: string; index: number; includeMeta: boolean; globalContext: string };
 /** The user's own name for one line. An empty place goes back to the one proposed for the photo. */
 export type EditLineRequest = { id: string; index: number; text: string; includeMeta: boolean };

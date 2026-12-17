@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { describeImage, type PersonInPhoto } from "../../core/claude.js";
 import { mapPool } from "../../core/pool.js";
-import { captionOnly, composeText, replaceCaption, withCity } from "../../shared/lines.js";
+import { captionOnly, composeText, replaceCaption, standardLines, withCity } from "../../shared/lines.js";
 import { normalizeNames, normalizeTones, type GenerateRequest } from "../../shared/types.js";
 import { CONCURRENCY, MODEL } from "../config.js";
 import { errMsg } from "../../shared/errors.js";
@@ -112,7 +112,7 @@ generateRoutes.post("/generate", async (c) => {
           await stream.writeSSE({ event: "draft", data: JSON.stringify({ type: "draft", id: p.id, draft }) });
           return;
         }
-        const lines = await buildLines(details, {
+        const proposed = await buildLines(details, {
           lang,
           ownerLine: ownerPlace ? existing?.lines?.find((l) => l.kind === "place") : undefined,
           ownerPlace,
@@ -120,6 +120,7 @@ generateRoutes.post("/generate", async (c) => {
           location: req.includeMeta ? p.location : null,
           found,
         });
+        const lines = standardLines(proposed);
         const draft = await patchDraft(p.id, {
           caption: composeText(caption, lines),
           lines,

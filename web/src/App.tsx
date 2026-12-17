@@ -223,7 +223,7 @@ export default function App() {
     void updateDraft(id, draftOf(id)?.status === "written" ? { caption: text, status: "approved" } : { caption: text });
   }
 
-  /** Returns the index of the 📍 line if it was renamed in the text: its Wikipedia page has to be checked again. */
+  /** Returns the index of a line typed in the text that the server must check: a renamed 📍 (its Wikipedia page), or a 📜 title without its link. */
   function editCaption(id: string, caption: string): number | null {
     const draft = draftOf(id);
     if (!draft) return null;
@@ -233,7 +233,9 @@ export default function App() {
     const place = settled.lines[at];
     const before = draft.lines?.find((l) => l.kind === "place");
     // With the user's own link, nothing to rebuild
-    return place?.on && place.url?.startsWith(mapsUrl("")) && place.text !== before?.text ? at : null;
+    if (place?.on && place.url?.startsWith(mapsUrl("")) && place.text !== before?.text) return at;
+    const page = settled.lines.findIndex((l) => l.kind === "wiki" && l.on && l.text && !l.url);
+    return page >= 0 && settled.lines[page]?.text !== draft.lines?.[page]?.text ? page : null;
   }
 
   /** `text`: what the caption box shows, saved or not. */
@@ -242,9 +244,7 @@ export default function App() {
     const line = draft?.lines?.[index];
     if (!draft || !line) return;
     const settled = settleText(text, draft.lines ?? [], draft.lang ?? "fr", draft.city);
-    // Settling can add a typed 📍 line before the others
-    const shift = settled.lines.length - (draft.lines?.length ?? 0);
-    saveText(id, toggleLine(settled.text, settled.lines, index + shift, on));
+    saveText(id, toggleLine(settled.text, settled.lines, index, on));
   }
 
   /** Changes one line on the server, after the pending edits. Returns a message when something couldn't be done. */
@@ -270,7 +270,7 @@ export default function App() {
   }
 
   const { includeMeta, globalContext } = settings;
-  /** Another proposal for one line (a place typed by the user is checked again instead). */
+  /** Another proposal for one line, or the first one if it is empty (a place typed by the user is checked again instead). */
   const refreshLine = (id: string, index: number) => changeLine(id, () => api.refreshLine({ id, index, includeMeta, globalContext }));
   const editLine = (id: string, index: number, text: string) => changeLine(id, () => api.editLine({ id, index, text, includeMeta }));
 

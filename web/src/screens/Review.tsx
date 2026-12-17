@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import type { PhotoDto, Tone } from "../../../src/shared/types";
-import { lineName } from "../../../src/shared/lines";
+import type { InfoLine, PhotoDto, Tone } from "../../../src/shared/types";
+import { isEmptyLine, lineName } from "../../../src/shared/lines";
 import { formatMeta, LineName, PeopleEditor, StatusChip, Thumb, ToneChecks } from "../ui";
+
+/** Shown in a line that has nothing yet. */
+const PLACEHOLDERS: Record<InfoLine["kind"], string> = {
+  place: "Add a place",
+  fact: "Add a fun fact",
+  wiki: "Add a Wikipedia page",
+  recipe: "Add a dish",
+  extra: "Add a line",
+};
 
 type Props = {
   photos: PhotoDto[];
@@ -10,11 +19,11 @@ type Props = {
   committing: boolean;
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
-  /** Returns the index of the 📍 line when it was renamed in the text: to be checked again with `onRefreshLine`. */
+  /** Returns the index of a line typed in the text that the server must check with `onRefreshLine` (📍 or 📜). */
   onCaption: (id: string, text: string) => number | null;
   /** Adds one line to the text shown in the caption box, or removes it; doesn't regenerate. */
   onLine: (id: string, text: string, index: number, on: boolean) => void;
-  /** Another proposal for one line. Resolves to a message when something couldn't be done. */
+  /** Another proposal for one line, or the first one if it is empty. Resolves to a message when something couldn't be done. */
   onRefreshLine: (id: string, index: number) => Promise<string | null>;
   /** The user's own name for one line. */
   onEditLine: (id: string, index: number, text: string) => Promise<string | null>;
@@ -248,7 +257,7 @@ function Row({
 
         {draft ? (
           <fieldset className="lines" disabled={locked}>
-            <legend className="muted small">Lines in the caption: check to add, uncheck to remove, click a name to edit it</legend>
+            <legend className="muted small">Lines in the caption: check to add, uncheck to remove, click a name to edit it or an empty line to fill it</legend>
             <div className="line">
               <label className="check">
                 <input type="checkbox" checked={draft.names ?? false} onChange={(e) => onNames(photo.id, e.target.checked)} />
@@ -261,14 +270,16 @@ function Row({
                 <label className="check">
                   <input
                     type="checkbox"
-                    aria-label={`${line.emoji} ${lineName(line)}`}
+                    aria-label={`${line.emoji} ${lineName(line) || "empty"}`}
                     checked={line.on}
+                    disabled={isEmptyLine(line)}
                     onChange={(e) => onLine(photo.id, text, i, e.target.checked)}
                   />
                   <span aria-hidden="true">{line.emoji}</span>
                 </label>
                 <LineName
                   value={lineName(line)}
+                  placeholder={PLACEHOLDERS[line.kind]}
                   // An empty place goes back to the one proposed for the photo
                   allowEmpty={line.kind === "place"}
                   onConfirm={(name) => void change(i, onEditLine(photo.id, i, name))}
@@ -278,7 +289,13 @@ function Row({
                     Open link
                   </a>
                 ) : null}
-                <button type="button" className="refresh" aria-label="Propose another" title="Propose another" onClick={() => void change(i, onRefreshLine(photo.id, i))}>
+                <button
+                  type="button"
+                  className="refresh"
+                  aria-label={isEmptyLine(line) ? `Ask Claude: ${PLACEHOLDERS[line.kind].toLowerCase()}` : "Propose another"}
+                  title={isEmptyLine(line) ? "Ask Claude to fill this line" : "Propose another"}
+                  onClick={() => void change(i, onRefreshLine(photo.id, i))}
+                >
                   <span className={working === i ? "refresh-icon spinning" : "refresh-icon"} aria-hidden="true">
                     ↻
                   </span>

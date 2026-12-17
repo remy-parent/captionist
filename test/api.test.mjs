@@ -1072,7 +1072,7 @@ describe("draft → review → commit workflow", () => {
         assert.ok(!/Privée|Rue de la Place|\b(?:12|3|4) (?:bis|Place|Rue|Quai)/.test(call.text + JSON.stringify(draft)), `no address for ${uuid}`);
       }
       const { place, asked } = await gen("B6");
-      assert.deepEqual([place, asked], [undefined, 0], "home without a city: nothing, and OpenStreetMap isn't asked");
+      assert.deepEqual([place.text, asked], ["", 0], "home without a city: nothing, and OpenStreetMap isn't asked");
     });
 
     it("an ordinary street named by Claude is not used", async () => {
@@ -1091,10 +1091,10 @@ describe("draft → review → commit workflow", () => {
 
     it("no place when metadata is off or the photo has no position", async () => {
       const off = await gen("A1", {}, { includeMeta: false });
-      assert.equal(off.place, undefined);
+      assert.equal(off.place.text, "");
       assert.ok(!off.call.text.includes("Avignon"));
       await load(null);
-      assert.equal((await gen("A1")).place, undefined);
+      assert.equal((await gen("A1")).place.text, "");
       await load();
     });
 
@@ -1365,9 +1365,14 @@ describe("draft → review → commit workflow", () => {
       const events = await generate({ ids: [id], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
       assert.equal(events[0].type, "draft", events[0].message);
       const { caption, lines } = events[0].draft;
+      assert.deepEqual(lines.slice(0, 4).map((l) => l.kind), ["place", "fact", "wiki", "recipe"], "always there");
+      assert.ok(lines.every((l) => filled(l) || !l.on), "an empty line is never checked");
       assert.equal(caption, ["Une légende", ...text(lines.filter((l) => l.on))].join("\n"), "checked lines are in the text");
-      return lines;
+      return lines.filter(filled);
     };
+    const filled = (l) => Boolean(l.text || l.url);
+    // Where each line is in a draft; extras come after
+    const [PLACE, FACT, WIKI, RECIPE, EXTRA] = [0, 1, 2, 3, 4];
     const text = (lines) => lines.map((l) => `${l.emoji} ${[l.text, l.url].filter(Boolean).join(" : ")}`);
     const save = async (id, caption) => (await postJson("/api/draft", { id, caption })).draft;
     const draft = async (id) => draftOf((await getJson("/api/photos")).photos, id);
@@ -1480,22 +1485,22 @@ describe("draft → review → commit workflow", () => {
     it("writes the caption text as is, and works out the checked lines from it", async () => {
       await gen(NO_GPS, { fun_fact: "Un fait.", food_name: "Socca" });
       const calls = mock.calls.length;
-      const on = (d) => d.lines.map((l) => l.on);
+      const on = (d) => [d.lines[FACT].on, d.lines[RECIPE].on];
       assert.deepEqual(on(await save(NO_GPS, `Une légende\n${recipe}`)), [false, true]);
-      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[NO_GPS].lines.map((l) => l.on), [false, true]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[NO_GPS].lines.map((l) => l.on), [false, false, false, true]);
 
       const mine = `  Ma légende\n\n${recipe}\n🧐 Un fait, ❤️ à moi.\n#perso `;
       await postJson("/api/draft", { id: NO_GPS, status: "approved" });
       const edited = await save(NO_GPS, mine);
       assert.deepEqual(on(edited), [true, true]);
-      assert.equal(edited.lines[0].text, "Un fait, ❤️ à moi.", "the user's version is kept");
+      assert.equal(edited.lines[FACT].text, "Un fait, ❤️ à moi.", "the user's version is kept");
       await postJson("/api/commit", { ids: [NO_GPS] });
       assert.deepEqual(readSets().at(-1), { id: NO_GPS, text: mine }, "exactly the text of the box");
 
       const removed = await save(NO_GPS, "Ma légende");
       assert.equal(removed.status, "approved", "to be written again");
       assert.deepEqual(on(removed), [false, false]);
-      assert.equal(removed.lines[0].text, "Un fait, ❤️ à moi.");
+      assert.equal(removed.lines[FACT].text, "Un fait, ❤️ à moi.");
       assert.equal(mock.calls.length, calls, "no call to Claude");
     });
 
@@ -1530,7 +1535,7 @@ describe("draft → review → commit workflow", () => {
       await gen(NO_GPS, { fun_fact: "Un fait." });
       const d = await save(NO_GPS, "Une légende\n🧐 Un fait.\n📍 Nice");
       assert.equal(d.caption, `Une légende\n🧐 Un fait.\n📍 Nice : ${MAPS}Nice`);
-      assert.deepEqual(d.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", true]]);
+      assert.deepEqual(d.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", true], ["wiki", false], ["recipe", false]]);
     });
 
     describe("editing the name of a line", () => {
@@ -1557,7 +1562,7 @@ describe("draft → review → commit workflow", () => {
         const r = await edit(AIX, 0, "  Parc de la   Torse ");
         // The page was about another place: out of the text, but still offered
         assert.equal(r.draft.caption, `Une légende\n${TORSE}\n🧐 Un fait.`);
-        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", true], ["wiki", false]]);
+        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on, filled(l)]), [["place", true, true], ["fact", true, true], ["wiki", false, true], ["recipe", false, false]]);
         assert.equal(r.message, "No Wikipedia page found for this place. The 📜 line was unchecked.");
         const saved = JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[AIX];
         assert.deepEqual([saved.place, saved.placeSource, saved.city], ["Parc de la Torse", "owner", "Aix-en-Provence"]);
@@ -1567,14 +1572,13 @@ describe("draft → review → commit workflow", () => {
         const r = await edit(AIX, 0, "Parc Jourdan");
         assert.equal(r.draft.caption, `Une légende\n📍 Parc Jourdan : ${MAPS}Parc%20Jourdan%2C%20Aix-en-Provence\n🧐 Un fait.\n${JOURDAN}`);
         assert.equal(r.message, undefined);
-        assert.equal(r.draft.lines.length, 3);
       });
 
-      it("adds a 📜 line when there was none", async () => {
+      it("fills the empty 📜 line", async () => {
         await edit(AIX, 0, "");
         await gen(AIX, { food_name: "Calisson" });
         const r = await edit(AIX, 0, "Parc Jourdan");
-        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on]), [["place", true], ["wiki", true], ["recipe", true]]);
+        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", false], ["wiki", true], ["recipe", true]]);
         assert.match(r.draft.caption, new RegExp(`\\n${JOURDAN.replace(/[.]/g, "\\.")}\\n🍽️ Calisson`));
       });
 
@@ -1635,14 +1639,14 @@ describe("draft → review → commit workflow", () => {
 
       it("🍽️, 🧐, extras and 📜", async () => {
         await gen(PLAIN, { fun_fact: "Fait.", wiki_title: "Socca", food_name: "Socca", extras: [{ emoji: "🎬", text: "Un film" }] });
-        assert.match((await edit(PLAIN, 2, "Pan bagnat")).draft.caption, /^🍽️ Pan bagnat : https:\/\/www\.google\.com\/search\?q=recette%20Pan%20bagnat$/m);
-        assert.match((await edit(PLAIN, 0, "Mon fait")).draft.caption, /^🧐 Mon fait$/m);
-        assert.match((await edit(PLAIN, 3, "Mon film")).draft.caption, /^🎬 Mon film$/m);
-        assert.match((await edit(PLAIN, 1, "Pan-bagnat")).draft.caption, /^📜 https:\/\/fr\.wikipedia\.org\/wiki\/Pan-bagnat$/m);
-        assert.match((await edit(PLAIN, 1, "https://fr.wikipedia.org/wiki/Socca")).draft.caption, /^📜 https:\/\/fr\.wikipedia\.org\/wiki\/Socca$/m);
+        assert.match((await edit(PLAIN, RECIPE, "Pan bagnat")).draft.caption, /^🍽️ Pan bagnat : https:\/\/www\.google\.com\/search\?q=recette%20Pan%20bagnat$/m);
+        assert.match((await edit(PLAIN, FACT, "Mon fait")).draft.caption, /^🧐 Mon fait$/m);
+        assert.match((await edit(PLAIN, EXTRA, "Mon film")).draft.caption, /^🎬 Mon film$/m);
+        assert.match((await edit(PLAIN, WIKI, "Pan-bagnat")).draft.caption, /^📜 https:\/\/fr\.wikipedia\.org\/wiki\/Pan-bagnat$/m);
+        assert.match((await edit(PLAIN, WIKI, "https://fr.wikipedia.org/wiki/Socca")).draft.caption, /^📜 https:\/\/fr\.wikipedia\.org\/wiki\/Socca$/m);
         const before = await draft(PLAIN);
-        assert.equal((await edit(PLAIN, 1, "Page Inventée")).message, "No Wikipedia page called “Page Inventée”.");
-        assert.equal((await edit(PLAIN, 0, "")).status, 400);
+        assert.equal((await edit(PLAIN, WIKI, "Page Inventée")).message, "No Wikipedia page called “Page Inventée”.");
+        assert.equal((await edit(PLAIN, FACT, "")).status, 400);
         assert.equal((await edit(PLAIN, 9, "x")).status, 404);
         assert.deepEqual(await draft(PLAIN), before);
       });
@@ -1651,7 +1655,111 @@ describe("draft → review → commit workflow", () => {
         await postJson("/api/draft", { id: PLAIN, status: "approved" });
         await postJson("/api/commit", { ids: [PLAIN] });
         assert.equal((await draft(PLAIN)).status, "written");
-        assert.equal((await edit(PLAIN, 0, "Encore un fait")).draft.status, "approved");
+        assert.equal((await edit(PLAIN, FACT, "Encore un fait")).draft.status, "approved");
+      });
+    });
+
+    describe("empty lines", () => {
+      const EMPTY = "L7/L0/001"; // no position
+      const PLACED = "L8/L0/001";
+      const call = async (route, id, index, extra, ...answers) => {
+        mock.queue.push(...answers.map((a) => reply(JSON.stringify(a))));
+        const before = mock.calls.length;
+        const r = await postJson(route, { id, index, includeMeta: true, globalContext: "", ...extra });
+        assert.equal(mock.queue.length, 0, "every scripted answer is used");
+        return { ...r, calls: mock.calls.length - before };
+      };
+      const edit = (id, index, name) => call("/api/line/edit", id, index, { text: name });
+      const refresh = (id, index, ...answers) => call("/api/line", id, index, {}, ...answers);
+
+      before(async () => {
+        const photo = (id, location) => ({ id, filename: `${id.slice(0, 2)}.HEIC`, description: null, date: null, location });
+        const all = JSON.parse(fs.readFileSync(path.join(tmp, "selection.json"), "utf8"));
+        fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([...all, photo(EMPTY, null), photo(PLACED, { lat: 43.69541, lon: 7.27981 })]));
+        assert.equal((await fetch(base + "/api/selection", post({}))).status, 200);
+      });
+
+      it("the four lines are there, and nothing of them is written to Photos or sent to Claude", async () => {
+        assert.deepEqual(await gen(EMPTY, {}), []);
+        const d = await draft(EMPTY);
+        assert.deepEqual(d.lines, [["place", "📍"], ["fact", "🧐"], ["wiki", "📜"], ["recipe", "🍽️"]].map(([kind, emoji]) => ({ kind, emoji, text: "", on: false })));
+        await postJson("/api/draft", { id: EMPTY, status: "approved" });
+        await postJson("/api/commit", { ids: [EMPTY] });
+        assert.deepEqual(readSets().at(-1), { id: EMPTY, text: "Une légende" });
+      });
+
+      it("typing into one checks it, with its link built or verified, without Claude", async () => {
+        await gen(EMPTY, {});
+        const answers = [await edit(EMPTY, RECIPE, "Socca"), await edit(EMPTY, WIKI, "Socca"), await edit(EMPTY, FACT, "Mon fait."), await edit(EMPTY, PLACE, "Nice")];
+        assert.ok(answers.every((r) => r.calls === 0));
+        const { caption, lines } = answers.at(-1).draft;
+        assert.ok(lines[FACT].on && lines[RECIPE].on && lines[PLACE].on);
+        assert.equal(answers[2].draft.caption, `Une légende\n🧐 Mon fait.\n📜 https://fr.wikipedia.org/wiki/Socca\n${recipe}`, "each at its place");
+        assert.match(caption, new RegExp("^Une légende\\n📍 Nice : https://www\\.google\\.com/maps/"));
+        await edit(EMPTY, PLACE, ""); // not kept for the next tests
+        assert.equal(filled((await draft(EMPTY)).lines[PLACE]), false, "emptied: the line stays, empty");
+      });
+
+      it("a title without a page leaves the line empty", async () => {
+        await gen(EMPTY, {});
+        const r = await edit(EMPTY, WIKI, "Page Inventée");
+        assert.equal(r.message, "No Wikipedia page called “Page Inventée”.");
+        assert.deepEqual([r.draft.caption, filled(r.draft.lines[WIKI])], ["Une légende", false]);
+      });
+
+      it("typed in the caption box: the same lines; 📜 gets its link from ↻, without Claude", async () => {
+        await gen(EMPTY, {});
+        const typed = await save(EMPTY, "Une légende\n🧐 Mon fait.\n📜 Socca\n🍽️ Socca");
+        assert.equal(typed.caption, `Une légende\n🧐 Mon fait.\n📜 Socca\n${recipe}`);
+        assert.deepEqual(typed.lines.map((l) => l.on), [false, true, true, true]);
+        const r = await refresh(EMPTY, WIKI);
+        assert.equal(r.calls, 0);
+        assert.equal(r.draft.caption, `Une légende\n🧐 Mon fait.\n📜 https://fr.wikipedia.org/wiki/Socca\n${recipe}`);
+      });
+
+      it("my 📜 title typed together with a 📍 isn't replaced by the place's page", async () => {
+        await gen(PLACED, {});
+        await save(PLACED, "Une légende\n📍 Parc Jourdan\n📜 Socca");
+        const r = await refresh(PLACED, PLACE); // what the page does after a place is typed
+        assert.deepEqual([r.calls, r.draft.lines[WIKI].text, r.message], [0, "Socca", "Your 📜 title has no link yet: click its ↻."]);
+        assert.match((await refresh(PLACED, WIKI)).draft.caption, /\n📜 https:\/\/fr\.wikipedia\.org\/wiki\/Socca$/);
+        await edit(PLACED, PLACE, "");
+      });
+
+      it("↻ asks Claude for that line only, and checks the answer", async () => {
+        await gen(EMPTY, { food_name: "Socca" });
+        const r = await refresh(EMPTY, FACT, { fun_fact: "La socca est niçoise." });
+        assert.equal(r.calls, 1);
+        assert.equal(r.draft.caption, `Une légende\n🧐 La socca est niçoise.\n${recipe}`);
+        assert.deepEqual(r.draft.lines.map((l) => l.on), [false, true, false, true]);
+        const { text: sent, system, format } = mock.calls.at(-1);
+        assert.deepEqual(Object.keys(format.schema.properties), ["fun_fact"]);
+        assert.match(system, /Trouve une anecdote .*ou simplement ce que montre la photo/);
+        assert.match(sent, /Autres lignes sous la légende :\n- 🍽️ Socca\nFais une proposition pour cette photo\.$/, "only the filled lines, nothing to avoid");
+        assert.ok(!/[{}]/.test(system));
+      });
+
+      it("↻ leaves it empty when Claude isn't sure", async () => {
+        await gen(EMPTY, {});
+        const r = await refresh(EMPTY, RECIPE, { food_name: "" });
+        assert.equal(r.message, "Nothing to propose: Claude isn't sure of anything here.");
+        assert.deepEqual([r.draft.caption, filled(r.draft.lines[RECIPE])], ["Une légende", false]);
+      });
+
+      it("↻ on an empty 📍 falls back to the photo's own place, unchecked", async () => {
+        await gen(PLACED, {}, { includeMeta: false });
+        const r = await refresh(PLACED, PLACE, { landmark_name: "", landmark_city: "" });
+        assert.deepEqual([r.draft.lines[PLACE].text, r.draft.lines[PLACE].on, r.draft.caption], ["Cascade du château, Nice", false, "Une légende"]);
+      });
+
+      it("asks for a fun fact about the subject or the place, even without a landmark", async () => {
+        await postJson("/api/draft", { id: PLACED, caption: "Une légende\n📍 Métro de Paris" });
+        await gen(PLACED, { fun_fact: "Un fait sur le métro." });
+        assert.match(mock.calls.at(-1).text, /^Lieu indiqué par le propriétaire : Métro de Paris/m);
+        assert.match(mock.calls.at(-1).system, /Pas besoin d'un monument : pour une photo dans le métro de Paris, un fait sur le métro de Paris\./);
+        assert.ok((await draft(PLACED)).caption.includes("🧐 Un fait sur le métro."));
+        await gen(PLACED, {}, { lang: "en" });
+        assert.match(mock.calls.at(-1).system, /It doesn't need a landmark/);
       });
     });
 
@@ -1677,7 +1785,7 @@ describe("draft → review → commit workflow", () => {
         assert.match(call.system, /N'écris jamais d'URL/);
         const second = await refresh(REFRESHED, 1, { fun_fact: "Fait trois." });
         assert.match(mock.calls.at(-1).text, /à éviter :\n- Fait un\.\n- Fait deux\.\n/);
-        assert.deepEqual(second.draft.lines.map((l) => [l.text, l.on]), [["Cascade du château, Nice", false], ["Fait trois.", true], ["Socca", true]]);
+        assert.deepEqual(second.draft.lines.filter(filled).map((l) => [l.text, l.on]), [["Cascade du château, Nice", false], ["Fait trois.", true], ["Socca", true]]);
       });
 
       it("an unchecked line changes but stays out of the text", async () => {
@@ -1699,22 +1807,22 @@ describe("draft → review → commit workflow", () => {
 
       it("says when there is nothing else to propose, without retrying", async () => {
         const before = await draft(REFRESHED);
-        const r = await refresh(REFRESHED, 2, { food_name: "" });
+        const r = await refresh(REFRESHED, RECIPE, { food_name: "" });
         assert.deepEqual([r.status, r.message, r.calls], [200, "Nothing else to propose.", 1]);
         assert.deepEqual(await draft(REFRESHED), before);
       });
 
       it("📜: only a page that exists", async () => {
         await gen(PLAIN, { wiki_title: "Socca" });
-        const ok = await refresh(PLAIN, 0, { wiki_title: "Page Inventée", wiki_lang: "fr" }, { wiki_title: "Pan-bagnat", wiki_lang: "fr" });
+        const ok = await refresh(PLAIN, WIKI, { wiki_title: "Page Inventée", wiki_lang: "fr" }, { wiki_title: "Pan-bagnat", wiki_lang: "fr" });
         assert.equal(ok.draft.caption, "Une légende\n📜 https://fr.wikipedia.org/wiki/Pan-bagnat");
         assert.match(mock.calls.at(-1).text, /- Socca\n- Page Inventée\n/);
-        assert.equal((await refresh(PLAIN, 0, { wiki_title: "Rien 1" }, { wiki_title: "Rien 2" })).message, "Nothing else to propose.");
+        assert.equal((await refresh(PLAIN, WIKI, { wiki_title: "Rien 1" }, { wiki_title: "Rien 2" })).message, "Nothing else to propose.");
       });
 
       it("extras: another subject, with its own emoji", async () => {
         await gen(PLAIN, { extras: [{ emoji: "🎬", text: "Un film" }, { emoji: "🎵", text: "Une chanson" }] });
-        const r = await refresh(PLAIN, 0, { extras: [{ emoji: "🎵", text: "Autre chanson" }] }, { extras: [{ emoji: "📚", text: "Un livre" }] });
+        const r = await refresh(PLAIN, EXTRA, { extras: [{ emoji: "🎵", text: "Autre chanson" }] }, { extras: [{ emoji: "📚", text: "Un livre" }] });
         assert.equal(r.draft.caption, "Une légende\n📚 Un livre\n🎵 Une chanson");
       });
 
@@ -1738,7 +1846,7 @@ describe("draft → review → commit workflow", () => {
     const { upgradeDraft, toggleLine, settleText } = await tsImport("../src/shared/lines.ts", import.meta.url);
     const place = "📍 La Croisette, Cannes : https://www.google.com/maps/search/?api=1&query=La%20Croisette%2C%20Cannes";
     assert.equal(up.caption, `Une légende\n${place}\n🎬 Un film`);
-    assert.deepEqual(up.lines.map((l) => l.kind), ["place", "fact", "extra"]);
+    assert.deepEqual(up.lines.map((l) => l.kind), ["place", "fact", "wiki", "recipe", "extra"]);
     assert.equal(upgradeDraft(up), up, "only once");
 
     // Checkboxes: a line goes back to its own place, around the user's edits
@@ -1748,8 +1856,16 @@ describe("draft → review → commit workflow", () => {
     assert.equal(toggleLine(added.text, added.lines, 1, false).text, typed);
     const all = up.lines.map((l) => ({ ...l, on: false }));
     assert.equal(toggleLine("Ma version\n🎬 Un film", up.lines, 0, true).text, `Ma version\n${place}\n🎬 Un film`);
-    assert.equal(toggleLine("Ma version\n", all, 2, true).text, "Ma version\n🎬 Un film");
+    assert.equal(toggleLine("Ma version\n", all, 4, true).text, "Ma version\n🎬 Un film");
+    // Nor are an empty line, or the caption itself when it starts with (or is only) one of the emoji
+    assert.equal(toggleLine("Ma version", all, 2, true).text, "Ma version", "an empty line can't be checked");
+    for (const caption of ["🧐 Mystère.", "🧐", "📜"]) {
+      const settled = settleText(caption, [], "fr");
+      assert.deepEqual([settled.text, settled.lines.map((l) => l.on)], [caption, [false, false, false, false]]);
+    }
+    assert.equal(settleText("Ma version\n🧐 \n📍\n🎬", all, "fr").text, "Ma version\n🎬", "an emoji without its text is removed");
+    assert.deepEqual(upgradeDraft({ caption: "Sans lignes" }).lines.map((l) => l.kind), ["place", "fact", "wiki", "recipe"]);
     // A caption starting with the emoji of an extra is still the caption
-    assert.equal(settleText("🎬 Moteur !", all, "fr").lines[2].on, false);
+    assert.equal(settleText("🎬 Moteur !", all, "fr").lines[4].on, false);
   });
 });

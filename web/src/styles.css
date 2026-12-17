@@ -192,6 +192,7 @@ textarea:disabled { background: var(--bg); }
 .line-name:hover:not(:disabled) { background: var(--bg); text-decoration: underline dotted; }
 .line-name:focus-visible { outline: 2px solid var(--accent); }
 .line-name:disabled { cursor: default; color: var(--muted); }
+.line-empty { color: var(--muted); font-style: italic; }
 .line-input {
   flex: 1; min-width: 200px; max-width: 520px; padding: 4px 8px; border: 1px solid var(--ctl); border-radius: 8px;
   background: var(--surface); font: inherit;
