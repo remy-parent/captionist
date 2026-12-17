@@ -1,18 +1,58 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { InfoLine, PhotoDto, Tone } from "../../../src/shared/types";
-import { isEmptyLine, lineName } from "../../../src/shared/lines";
-import { Card, Chip, formatMeta, Icon, type IconName, LineName, PeopleEditor, Pill, RoundButton, Switch, Thumb, TonePicker } from "../ui";
+import { TONE_LABELS, type InfoLine, type PhotoDto, type Tone } from "../../../src/shared/types";
+import { isEmptyLine, joinText, lineName, splitText } from "../../../src/shared/lines";
+import {
+  Card,
+  formatCoords,
+  formatDate,
+  formatDay,
+  Icon,
+  type IconName,
+  LineName,
+  PeopleEditor,
+  Pill,
+  RoundButton,
+  Section,
+  Switch,
+  Thumb,
+  TonePicker,
+} from "../ui";
 
-/** How each kind of line looks: its icon, its name when it is off, and what it says when it has nothing yet. */
-const LINES: Record<InfoLine["kind"], { icon: IconName; name: string; empty: string }> = {
-  place: { icon: "pin", name: "Place", empty: "Add a place" },
-  art: { icon: "palette", name: "Artwork", empty: "Add an artwork" },
-  fact: { icon: "bulb", name: "Fun fact", empty: "Add a fun fact" },
-  wiki: { icon: "link", name: "Link", empty: "Add a Wikipedia page" },
-  recipe: { icon: "fork", name: "Food", empty: "Add a dish" },
-  extra: { icon: "plus", name: "Line", empty: "Add a line" },
+/** How each kind of line looks in the Lines section: its icon, its name, and what it says when it has nothing yet. */
+const LINES: Record<InfoLine["kind"], { icon: IconName; color: string; name: string; empty: string }> = {
+  place: { icon: "pin", color: "#d70015", name: "Place", empty: "Add a place" },
+  art: { icon: "picture", color: "#8944ab", name: "Artwork", empty: "Add an artwork" },
+  fact: { icon: "bulb", color: "#c93400", name: "Fun fact", empty: "Add a fun fact" },
+  wiki: { icon: "book", color: "#0062cc", name: "Learn more", empty: "Add a Wikipedia page" },
+  recipe: { icon: "fork", color: "#248a3d", name: "Food", empty: "Add a dish" },
+  extra: { icon: "plus", color: "#6e6e73", name: "Extra", empty: "Add a line" },
 };
+
+/** The foldable sections of a card. The ones left open stay open on every photo, and the next time. */
+type SectionId = "lines" | "people" | "style" | "info";
+const SECTIONS_KEY = "captionist.review.sections";
+
+function useSections() {
+  const [open, setOpen] = useState<SectionId[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? "[]");
+      return Array.isArray(saved) ? (saved as SectionId[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const toggle = (id: SectionId) => {
+    const next = open.includes(id) ? open.filter((x) => x !== id) : [...open, id];
+    setOpen(next);
+    try {
+      localStorage.setItem(SECTIONS_KEY, JSON.stringify(next));
+    } catch {
+      // Private browsing: remembered until the page is closed
+    }
+  };
+  return { open, toggle };
+}
 
 type Props = {
   /** The context of the batch: its first words are the title. */
@@ -77,6 +117,7 @@ export function Review(p: Props) {
 
   /** The card being worked on: the first one to read, at the start. */
   const [focusedId, setFocusedId] = useState<string | null>(() => (p.photos.find((x) => x.draft?.status === "draft") ?? p.photos[0])?.id ?? null);
+  const sections = useSections();
   const cards = useRef<Record<string, HTMLElement | null>>({});
 
   /** Cards change height: the one that was clicked stays where it is on the screen. */
@@ -164,6 +205,7 @@ export function Review(p: Props) {
             }}
             focused={photo.id === focusedId}
             onFocusCard={(how) => focusCard(photo.id, how)}
+            sections={sections}
             photo={photo}
             generating={p.generating}
             error={p.errors[photo.id]}
@@ -216,19 +258,46 @@ type CardProps = Pick<
   focused: boolean;
   onFocusCard: (how: "click" | "edit") => void;
   cardRef: (el: HTMLElement | null) => void;
+  sections: ReturnType<typeof useSections>;
 };
 
-/** The caption as it will read, with its links on one short line each. */
-const postText = (text: string): ReactNode[] =>
-  text.split(/(https?:\/\/\S+)/).map((part, i) =>
-    i % 2 === 1 ? (
-      <span key={i} className="post-link">
-        {part}
-      </span>
-    ) : (
-      part
-    ),
+const URLS = /(https?:\/\/\S+)/;
+
+/** "https://fr.wikipedia.org/wiki/…" → "wikipedia.org", "https://www.google.com/maps/…" → "google.com/maps". */
+function shortUrl(url: string): string {
+  try {
+    const { hostname, pathname } = new URL(url);
+    const host = hostname.replace(/^www\./, "").replace(/^[a-z-]+\.(?:m\.)?(wikipedia\.org)$/, "$1");
+    return host === "google.com" && pathname.startsWith("/maps") ? "google.com/maps" : host;
+  } catch {
+    return "link";
+  }
+}
+
+const ShortLink = ({ url }: { url: string }) => (
+  <a href={url} title={url} target="_blank" rel="noreferrer">
+    {shortUrl(url)}
+  </a>
+);
+
+/** The lines under the caption, as they will be written, with short links: "📍 Alfama · google.com/maps". */
+function LinesPreview({ rows, lines }: { rows: { index: number; row: string }[]; lines: InfoLine[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <ul className="preview" aria-label="Lines in the caption">
+      {rows.map(({ index, row }) => {
+        const line = lines[index];
+        // A page without a title of its own: the one in its address
+        const text = line && !line.text && line.url ? `${line.emoji} ${lineName(line)} : ${line.url}` : row;
+        return (
+          <li key={index}>
+            {text.split(URLS).map((part, i) => (i % 2 === 1 ? <ShortLink key={i} url={part} /> : part.replace(/\s*:\s*$/, " · ")))}
+          </li>
+        );
+      })}
+    </ul>
   );
+}
 
 function PostCard({
   photo,
@@ -238,6 +307,7 @@ function PostCard({
   focused,
   onFocusCard,
   cardRef,
+  sections,
   onToggleApprove,
   onToggleSkip,
   onCaption,
@@ -262,14 +332,19 @@ function PostCard({
   const emoji = draft ? (draft.emoji ?? false) : generalEmoji;
   // Names edited since this caption was written: they only apply after regenerating
   const peopleChanged = Boolean(draft) && people.join("\n") !== (draft?.people ?? photo.people).join("\n");
-  const [text, setText] = useState(draft?.caption ?? "");
+  const lines = draft?.lines ?? [];
+  const split = splitText(draft?.caption ?? "", lines);
+  const saved = split.own.join("\n");
+  /** The caption box: the text without its lines, which are shown under it. */
+  const [own, setOwn] = useState(saved);
+  /** The whole text, as it will be saved. */
+  const text = joinText(draft?.caption ?? "", lines, own);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
   /** The line being changed on the server. */
   const [working, setWorking] = useState<number | null>(null);
   const [lineMessage, setLineMessage] = useState<{ index: number; text: string } | null>(null);
-  /** The line whose "…" choices are open. */
-  const [openLine, setOpenLine] = useState<number | null>(null);
+  const captionId = useId();
   /** This card asked for the generation that is running. */
   const [asked, setAsked] = useState(false);
   const locked = generating || working !== null;
@@ -290,14 +365,11 @@ function PostCard({
 
   // A regeneration replaces the local text
   useEffect(() => {
-    setText(draft?.caption ?? "");
-  }, [draft?.caption]);
+    setOwn(saved);
+  }, [draft?.caption, saved]);
   useEffect(() => {
     if (!generating) setAsked(false);
   }, [generating]);
-  useEffect(() => {
-    if (!focused) setOpenLine(null);
-  }, [focused]);
 
   /** Runs a request that writes this photo's caption again. */
   const ask = (request: () => void) => {
@@ -307,8 +379,26 @@ function PostCard({
   const regenerate = (why: string) => ask(() => onRegenerate(photo.id, why));
 
   const replaces = draft && photo.description && photo.description !== draft.caption ? photo.description : null;
-  const lines = draft?.lines ?? [];
-  const opened = openLine === null ? undefined : lines[openLine];
+  const isOpen = (id: SectionId) => sections.open.includes(id);
+
+  const names = draft?.names ?? false;
+  const showDate = Boolean(photo.date && draft?.showDate);
+  const linesOn = [...new Set(lines.filter((l) => l.on).map((l) => LINES[l.kind].name))].join(", ") || "None";
+  // Closed, the section still says what is happening to a line typed in the caption box
+  const linesSummary = isOpen("lines") ? linesOn : working !== null ? "Updating…" : (lineMessage?.text ?? linesOn);
+  const peopleSummary = [
+    people.join(", ") || "No names",
+    peopleChanged ? "names changed" : names ? "mentioned" : "not mentioned",
+    ...(showDate ? ["date"] : []),
+  ].join(" · ");
+  const styleSummary = [tones.map((t) => TONE_LABELS[t]).join(", "), ...(emoji ? ["emoji"] : [])].join(" · ");
+  // Only what Photos knows: a place typed by the user isn't
+  const placeName = [draft?.placeSource === "owner" ? "" : draft?.place, draft?.city].filter((x, i, all) => x && all.indexOf(x) === i).join(", ");
+  const info: [string, string][] = [
+    ["File", photo.filename],
+    ["Taken", photo.date ? new Date(photo.date).toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" }) : "No date"],
+    ["Place", [placeName, photo.location ? formatCoords(photo.location.lat, photo.location.lon) : ""].filter(Boolean).join(" · ") || "No location"],
+  ];
 
   const placeholder = draft ? null : (
     <div className="placeholder">
@@ -353,22 +443,27 @@ function PostCard({
 
         {draft && !focused ? (
           <button type="button" className={rewriting ? "post-text rewriting" : "post-text"} title="Work on this caption" onClick={() => onFocusCard("click")}>
-            {postText(draft.caption)}
+            {saved.split(URLS).map((part, i) => (i % 2 === 1 ? <span key={i} className="muted">{shortUrl(part)}</span> : part))}
           </button>
         ) : null}
         {draft && focused ? (
-          <div className={rewriting ? "post-edit post-text rewriting" : "post-edit post-text"} data-text={text}>
-            <textarea
-              className="post-text"
-              rows={1}
-              aria-label={`Caption for ${photo.filename}`}
-              value={text}
-              disabled={working !== null}
-              onChange={(e) => setText(e.target.value)}
-              onBlur={() => void saveCaption()}
-            />
+          <div className="caption">
+            <label className="group-title" htmlFor={captionId}>Caption</label>
+            <div className={rewriting ? "post-edit post-text rewriting" : "post-edit post-text"} data-text={own}>
+              <textarea
+                id={captionId}
+                className="post-text"
+                rows={1}
+                aria-label={`Caption for ${photo.filename}`}
+                value={own}
+                disabled={working !== null}
+                onChange={(e) => setOwn(e.target.value)}
+                onBlur={() => void saveCaption()}
+              />
+            </div>
           </div>
         ) : null}
+        {draft ? <LinesPreview rows={split.shown} lines={lines} /> : null}
         {/* The caption stays as it was when a regeneration fails */}
         {draft && error && !generating ? <span className="error" role="alert">{error}</span> : null}
 
@@ -385,79 +480,6 @@ function PostCard({
             ) : (
               <Pill size="sm" kind="link" aria-label={`Edit ${photo.filename}`} onClick={() => onFocusCard("edit")}>Edit</Pill>
             )}
-          </div>
-        ) : null}
-
-        {draft && focused ? (
-          <>
-            <fieldset className="chips" disabled={locked}>
-              <legend className="sr-only">Lines in the caption</legend>
-              {lines.map((line, i) => {
-                const { icon, name, empty } = LINES[line.kind];
-                const nothing = isEmptyLine(line);
-                // Off, a fact or a page is too long to say more than what it is
-                const short = line.kind === "fact" || line.kind === "recipe" || line.kind === "wiki" ? name : lineName(line) || name;
-                return (
-                  <Chip
-                    key={i}
-                    icon={icon}
-                    label={nothing ? empty : line.on ? lineName(line) || name : short}
-                    on={line.on}
-                    ask={nothing}
-                    busy={working === i}
-                    title={nothing ? "Ask Claude to fill this line" : lineName(line)}
-                    onClick={() => {
-                      setOpenLine(null);
-                      if (nothing) void change(i, onRefreshLine(photo.id, i));
-                      else onLine(photo.id, text, i, !line.on);
-                    }}
-                    onMore={() => setOpenLine((open) => (open === i ? null : i))}
-                    moreLabel={`More for ${nothing ? name.toLowerCase() : lineName(line) || name}`}
-                    moreOpen={openLine === i}
-                  />
-                );
-              })}
-              <Chip
-                icon="person"
-                label={people.join(", ") || "People"}
-                on={draft.names ?? false}
-                title="Say who is in the photo. Rewrites the caption only."
-                onClick={() => ask(() => onNames(photo.id, !draft.names))}
-              />
-              <Chip
-                icon="calendar"
-                label="Date"
-                on={Boolean(photo.date && draft.showDate)}
-                disabled={!photo.date}
-                title={photo.date ? "Say when the photo was taken. Rewrites the caption only." : "Photos has no date for this photo"}
-                onClick={() => ask(() => onShowDate(photo.id, !draft.showDate))}
-              />
-              {opened && openLine !== null ? (
-                <LinePopover
-                  key={openLine}
-                  line={opened}
-                  busy={working === openLine}
-                  message={lineMessage?.index === openLine ? lineMessage.text : ""}
-                  onEdit={(name) => void change(openLine, onEditLine(photo.id, openLine, name))}
-                  onRefresh={() => void change(openLine, onRefreshLine(photo.id, openLine))}
-                  onClose={() => setOpenLine(null)}
-                />
-              ) : null}
-            </fieldset>
-            <div className={working !== null || lineMessage ? "muted small" : "sr-only"} role="status">
-              {working !== null ? "Updating…" : (lineMessage?.text ?? "")}
-            </div>
-          </>
-        ) : null}
-
-        {focused && !photo.error ? (
-          <div className="card-row card-tone">
-            <span className="muted small">Tone</span>
-            <TonePicker compact value={tones} disabled={locked} onChange={(next) => ask(() => onTones(photo.id, next))} />
-            <label>
-              Emoji
-              <Switch checked={emoji} disabled={locked} onChange={(e) => ask(() => onEmoji(photo.id, e.target.checked))} />
-            </label>
           </div>
         ) : null}
 
@@ -508,101 +530,146 @@ function PostCard({
           </div>
         ) : null}
 
-        {focused && !photo.error ? (
-          <PeopleEditor names={people} known={knownPeople} disabled={locked} onChange={(names) => onPeople(photo.id, names)} />
-        ) : null}
-        {focused && peopleChanged ? (
-          <div className="card-row">
-            <span className="muted small">Names changed since this caption was written.</span>
-            <Pill size="sm" disabled={locked} onClick={() => regenerate("")}>Regenerate with these names</Pill>
+        {focused ? (
+          <div className="sections">
+            {draft ? (
+              <Section
+                title="Lines"
+                summary={linesSummary}
+                open={isOpen("lines")}
+                onToggle={() => {
+                  if (isOpen("lines")) setLineMessage(null);
+                  sections.toggle("lines");
+                }}
+              >
+                {lines.map((line, i) => (
+                  <LineRow
+                    key={i}
+                    line={line}
+                    locked={locked}
+                    busy={working === i}
+                    message={lineMessage?.index === i ? lineMessage.text : ""}
+                    onToggle={(on) => onLine(photo.id, text, i, on)}
+                    onEdit={(name) => void change(i, onEditLine(photo.id, i, name))}
+                    onRefresh={() => void change(i, onRefreshLine(photo.id, i))}
+                  />
+                ))}
+              </Section>
+            ) : null}
+            {!photo.error ? (
+              <>
+                <Section title="People & date" summary={peopleSummary} open={isOpen("people")} onToggle={() => sections.toggle("people")}>
+                  <label className="section-row" title="Rewrites the caption only">
+                    <span className="grow">Mention them in the caption</span>
+                    <Switch
+                      aria-label="Mention people"
+                      checked={names}
+                      disabled={!draft || locked}
+                      onChange={(e) => ask(() => onNames(photo.id, e.target.checked))}
+                    />
+                  </label>
+                  <PeopleEditor label={false} names={people} known={knownPeople} disabled={locked} onChange={(list) => onPeople(photo.id, list)} />
+                  {peopleChanged ? (
+                    <div className="notice">
+                      <span className="muted small">Names changed since this caption was written.</span>
+                      <Pill size="sm" disabled={locked} onClick={() => regenerate("")}>Regenerate with these names</Pill>
+                    </div>
+                  ) : null}
+                  <label className="section-row section-rule" title={photo.date ? "Rewrites the caption only" : undefined}>
+                    <span className="grow">
+                      Mention the date <span className="muted">· {formatDate(photo) || "Photos has none"}</span>
+                    </span>
+                    <Switch
+                      aria-label="Mention the date"
+                      checked={showDate}
+                      disabled={!draft || !photo.date || locked}
+                      onChange={(e) => ask(() => onShowDate(photo.id, e.target.checked))}
+                    />
+                  </label>
+                </Section>
+                <Section title="Style" summary={styleSummary} open={isOpen("style")} onToggle={() => sections.toggle("style")}>
+                  <TonePicker value={tones} disabled={locked} onChange={(next) => ask(() => onTones(photo.id, next))} />
+                  <label className="section-row section-rule">
+                    <span className="grow">Emoji at the end</span>
+                    <Switch
+                      aria-label="Emoji at the end"
+                      checked={emoji}
+                      disabled={locked}
+                      onChange={(e) => ask(() => onEmoji(photo.id, e.target.checked))}
+                    />
+                  </label>
+                </Section>
+              </>
+            ) : null}
+            <Section
+              title="Photo info"
+              summary={[photo.filename.replace(/\.\w+$/, ""), formatDay(photo)].filter(Boolean).join(" · ")}
+              open={isOpen("info")}
+              onToggle={() => sections.toggle("info")}
+            >
+              <dl className="info">
+                {info.map(([label, value]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {replaces ? <p className="small">Will replace the current caption: “{replaces}”</p> : null}
+              <p className="muted small">Read from Photos, can't be edited here.</p>
+            </Section>
+            <span className="sr-only" role="status">{working !== null ? "Updating…" : (lineMessage?.text ?? "")}</span>
           </div>
         ) : null}
-        {focused && replaces ? <div className="muted small">Will replace the current caption: “{replaces}”</div> : null}
-        {focused ? <div className="muted small">{[photo.filename, formatMeta(photo)].filter(Boolean).join(" · ")}</div> : null}
       </div>
     </Card>
   );
 }
 
-/** The "…" choices of one line: its name, another proposal, its link. Closes with Escape or a click elsewhere. */
-function LinePopover({
+/** One line of the Lines section: what it says, another proposal, and whether it is in the caption. */
+function LineRow({
   line,
+  locked,
   busy,
   message,
+  onToggle,
   onEdit,
   onRefresh,
-  onClose,
 }: {
   line: InfoLine;
+  locked: boolean;
   busy: boolean;
   message: string;
+  onToggle: (on: boolean) => void;
   onEdit: (name: string) => void;
   onRefresh: () => void;
-  onClose: () => void;
 }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState(0);
-  const close = useRef(onClose);
-  useLayoutEffect(() => {
-    close.current = onClose;
-  });
-
-  // Right below its chip, wherever the chips wrap
-  useLayoutEffect(() => {
-    const chip = box.current?.parentElement?.querySelector<HTMLElement>('.chip-more[aria-expanded="true"]')?.closest<HTMLElement>(".chip");
-    if (chip) setTop(chip.offsetTop + chip.offsetHeight + 6);
-  }, []);
-  useEffect(() => {
-    box.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
-    const onDown = (e: PointerEvent) => {
-      const at = e.target as Element;
-      // The chip's own "…" closes it by itself
-      if (box.current?.contains(at) || at.closest('.chip-more[aria-expanded="true"]')) return;
-      // A name being typed is confirmed before its field goes away
-      if (box.current?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-      close.current();
-    };
-    const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.preventDefault();
-      const more = box.current?.parentElement?.querySelector<HTMLElement>('.chip-more[aria-expanded="true"]');
-      close.current();
-      more?.focus({ preventScroll: true });
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onEscape);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onEscape);
-    };
-  }, []);
-
-  const { icon, name, empty } = LINES[line.kind];
+  const { icon, color, name, empty } = LINES[line.kind];
   const nothing = isEmptyLine(line);
+  const ask = nothing ? `Ask Claude: ${empty.toLowerCase()}` : `Suggest another ${name.toLowerCase()}`;
   return (
-    <div ref={box} className="popover" role="dialog" aria-label={name} style={{ top }}>
-      <div className="popover-head">
-        <span className="group-title grow">{name}</span>
-        <RoundButton icon="close" className="popover-close" aria-label="Close" onClick={onClose} />
+    <div className="line-row">
+      <span className="line-icon" style={{ background: color }} aria-hidden="true">
+        <Icon name={icon} size={15} width={2.2} />
+      </span>
+      <div className="grow">
+        <LineName
+          title={name}
+          value={lineName(line)}
+          placeholder={empty}
+          // An empty place goes back to the one proposed for the photo
+          allowEmpty={line.kind === "place"}
+          disabled={locked}
+          onConfirm={onEdit}
+        >
+          {line.url ? <> · <ShortLink url={line.url} /></> : null}
+        </LineName>
+        {busy || message ? <p className="line-message">{busy ? "Updating…" : message}</p> : null}
       </div>
-      <LineName
-        value={lineName(line)}
-        placeholder={empty}
-        // An empty place goes back to the one proposed for the photo
-        allowEmpty={line.kind === "place"}
-        onConfirm={onEdit}
-      />
-      <button type="button" className="popover-item" onClick={onRefresh}>
-        {busy ? <span className="spinner spinner-sm" aria-hidden="true" /> : <Icon name="refresh" />}
-        {nothing ? "Ask Claude" : "Suggest another"}
+      <button type="button" className="line-refresh" aria-label={ask} title={ask} disabled={locked} onClick={onRefresh}>
+        {busy ? <span className="spinner spinner-sm" aria-hidden="true" /> : <Icon name="refresh" size={16} width={2.2} />}
       </button>
-      {line.url ? (
-        <a className="popover-item" href={line.url} target="_blank" rel="noreferrer">
-          <Icon name={icon} />
-          Open link
-        </a>
-      ) : null}
-      {busy || message ? <p className="group-note muted small">{busy ? "Updating…" : message}</p> : null}
+      <Switch aria-label={`Add ${name.toLowerCase()}`} checked={line.on} disabled={nothing || locked} onChange={(e) => onToggle(e.target.checked)} />
     </div>
   );
 }

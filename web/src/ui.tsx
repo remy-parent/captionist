@@ -10,7 +10,7 @@ import {
 
 export type Step = "select" | "review" | "done";
 
-function formatCoords(lat: number, lon: number): string {
+export function formatCoords(lat: number, lon: number): string {
   return `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? "N" : "S"} ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? "E" : "W"}`;
 }
 
@@ -22,6 +22,10 @@ export function formatMeta(p: PhotoDto): string {
   return parts.join(" · ");
 }
 
+/** "14 Jul 2026". */
+export const formatDate = (p: PhotoDto): string =>
+  p.date ? new Date(p.date).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+
 /** "14 Jul": the short date under a thumbnail. */
 export const formatDay = (p: PhotoDto): string =>
   p.date ? new Date(p.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
@@ -30,18 +34,15 @@ export const formatDay = (p: PhotoDto): string =>
 export const photoName = (p: PhotoDto): string => p.draft?.place || p.draft?.city || p.filename;
 
 const ICONS = {
-  pin: <><path d="M12 21s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="9" r="2.2" /></>,
-  palette: <><path d="M12 3a9 9 0 1 0 0 18c1.5 0 2.2-1 1.8-2.2-.5-1.5.4-2.8 2-2.8H18a3 3 0 0 0 3-3c0-5.5-4-10-9-10z" /><path d="M7.5 12h.01M10 7.8h.01M15 8h.01" /></>,
-  bulb: <path d="M9 18h6M10 21h4M8.5 14.5a6 6 0 1 1 7 0c-.6.5-.9 1-.9 1.8V17h-5.2v-.7c0-.8-.3-1.3-.9-1.8z" />,
-  link: <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3A4.5 4.5 0 0 0 13 4.6l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />,
-  fork: <path d="M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21v-7M17 14c-2 0-3-1.5-3-5s1-6 3-6z" />,
+  pin: <><path d="M12 21s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="9" r="2.5" /></>,
+  picture: <><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 16l5-5 4 4 3-3 4 4" /></>,
+  bulb: <path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z" />,
+  book: <><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z" /><path d="M4 19V5" /></>,
+  fork: <path d="M7 3v8M5 3v4a2 2 0 0 0 4 0V3M7 11v10M17 3c-2 0-3 2-3 5s1 4 3 4v9" />,
   plus: <path d="M12 5v14M5 12h14" />,
-  person: <><circle cx="12" cy="8" r="4" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></>,
-  calendar: <><rect x="4" y="5" width="16" height="15" rx="3" /><path d="M4 10h16M8 3v4M16 3v4" /></>,
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
   refresh: <path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" />,
-  more: <path d="M5 12h.01M12 12h.01M19 12h.01" />,
   chevron: <path d="M9 5l7 7-7 7" />,
 };
 export type IconName = keyof typeof ICONS;
@@ -121,94 +122,18 @@ export function Card({ focused = false, dimmed = false, className = "", ...props
   return <article {...props} className={`card${focused ? " card-focused" : ""}${dimmed ? " card-dimmed" : ""} ${className}`.trim()} />;
 }
 
-const LONG_PRESS_MS = 500;
-
-/**
- * A toggle pill. On: tinted, with its icon. Off: outlined, "+ Food". With `onMore`, a "…" button, a right-click
- * or a long press opens more choices.
- */
-export function Chip({
-  icon,
-  label,
-  on,
-  ask = false,
-  busy = false,
-  disabled,
-  title,
-  onClick,
-  onMore,
-  moreLabel,
-  moreOpen = false,
-}: {
-  icon: IconName;
-  label: string;
-  on: boolean;
-  /** The click asks Claude for something instead of switching the chip on or off. */
-  ask?: boolean;
-  busy?: boolean;
-  disabled?: boolean;
-  title?: string;
-  onClick: () => void;
-  onMore?: () => void;
-  moreLabel?: string;
-  moreOpen?: boolean;
-}) {
-  const timer = useRef<number | undefined>(undefined);
-  const pressed = useRef(false);
-  const stop = () => window.clearTimeout(timer.current);
-  useEffect(() => stop, []);
-
+/** One foldable part of a card: its title, a summary on one line, and its content when open. */
+export function Section({ title, summary, open, onToggle, children }: { title: string; summary: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+  const id = useId();
   return (
-    <span className={on ? "chip chip-on" : "chip"}>
-      <button
-        type="button"
-        className="chip-main"
-        aria-pressed={ask ? undefined : on}
-        aria-label={ask ? `Ask Claude: ${label.toLowerCase()}` : undefined}
-        title={title}
-        disabled={disabled}
-        onPointerDown={(e) => {
-          pressed.current = false;
-          if (!onMore || e.pointerType === "mouse") return;
-          timer.current = window.setTimeout(() => {
-            pressed.current = true;
-            onMore();
-          }, LONG_PRESS_MS);
-        }}
-        onPointerUp={stop}
-        onPointerLeave={stop}
-        onPointerCancel={stop}
-        onContextMenu={(e) => {
-          if (!onMore) return;
-          e.preventDefault();
-          stop();
-          // Touch screens send this event during a long press, which already opened the choices
-          if (!pressed.current) onMore();
-          pressed.current = true;
-        }}
-        onClick={() => {
-          const wasLongPress = pressed.current;
-          pressed.current = false;
-          if (!wasLongPress) onClick();
-        }}
-      >
-        {busy ? <span className="spinner spinner-sm" aria-hidden="true" /> : <Icon name={on ? icon : "plus"} size={12} width={2.6} />}
-        <span className="ellipsis">{label}</span>
+    <div className="section">
+      <button type="button" className="section-head" aria-expanded={open} aria-controls={open ? id : undefined} onClick={onToggle}>
+        <span className="section-title">{title}</span>
+        <span className="section-summary ellipsis" title={summary}>{summary}</span>
+        <Icon name="chevron" size={12} width={2.6} />
       </button>
-      {onMore ? (
-        <button
-          type="button"
-          className="chip-more"
-          aria-label={moreLabel}
-          aria-haspopup="dialog"
-          aria-expanded={moreOpen}
-          disabled={disabled}
-          onClick={onMore}
-        >
-          <Icon name="more" size={12} width={3} />
-        </button>
-      ) : null}
-    </span>
+      {open ? <div id={id} className="section-body" role="group" aria-label={title}>{children}</div> : null}
+    </div>
   );
 }
 
@@ -299,37 +224,18 @@ export function Thumb({ photo }: { photo: PhotoDto }) {
   );
 }
 
-/** The tones shown first on a card; "···" reveals the others. */
-const MAIN_TONES: Tone[] = ["funny", "tender", "poetic"];
-
-/** Tone buttons. Several can be on; the last one can't be turned off. `compact`: the small version of a card. */
-export function TonePicker({
-  value,
-  onChange,
-  disabled = false,
-  compact = false,
-}: {
-  value: Tone[];
-  onChange: (tones: Tone[]) => void;
-  disabled?: boolean;
-  compact?: boolean;
-}) {
-  const [all, setAll] = useState(false);
-  const others = TONES.filter((t) => !MAIN_TONES.includes(t));
-  // A tone that is on is never hidden
-  const expanded = !compact || all || others.some((t) => value.includes(t));
-  const shown = !compact ? TONES : expanded ? [...MAIN_TONES, ...others] : MAIN_TONES;
+/** Tone buttons. Several can be on; the last one can't be turned off. */
+export function TonePicker({ value, onChange, disabled = false }: { value: Tone[]; onChange: (tones: Tone[]) => void; disabled?: boolean }) {
   return (
-    <div className={compact ? "seg seg-wrap" : "tones"} role="group" aria-label="Tones">
-      {shown.map((tone) => {
+    <div className="tones" role="group" aria-label="Tones">
+      {TONES.map((tone) => {
         const on = value.includes(tone);
         const last = on && value.length === 1;
-        const look = compact ? (on ? "seg-item seg-on" : "seg-item") : on ? "tone tone-on" : "tone";
         return (
           <button
             key={tone}
             type="button"
-            className={look}
+            className={on ? "tone tone-on" : "tone"}
             aria-pressed={on}
             aria-disabled={last || undefined}
             title={last ? "At least one tone" : undefined}
@@ -342,11 +248,6 @@ export function TonePicker({
           </button>
         );
       })}
-      {!expanded ? (
-        <button type="button" className="seg-item" aria-label="More tones" aria-expanded={false} disabled={disabled} onClick={() => setAll(true)}>
-          <Icon name="more" width={3} />
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -386,9 +287,12 @@ export function PeopleEditor({
   known,
   onChange,
   disabled = false,
+  label = true,
 }: {
   names: string[];
   known: string[];
+  /** Not needed where a title already says these are people. */
+  label?: boolean;
   onChange: (names: string[]) => void;
   disabled?: boolean;
 }) {
@@ -401,8 +305,8 @@ export function PeopleEditor({
   };
   return (
     <div className="people">
-      <span className="muted small">People</span>
-      {names.length === 0 ? <span className="muted small">none</span> : null}
+      {label ? <span className="muted small">People</span> : null}
+      {label && names.length === 0 ? <span className="muted small">none</span> : null}
       {names.map((name) => (
         <span key={name} className="person">
           {name}
@@ -445,59 +349,78 @@ export function PeopleEditor({
   );
 }
 
-/** The name of a line under the caption: click to edit, Enter or leaving the field confirms, Escape cancels. */
+/**
+ * What a line says, under its title: click either to edit, Enter or leaving the field confirms, Escape cancels.
+ * `children`: what follows the value, such as its link.
+ */
 export function LineName({
+  title,
   value,
   placeholder,
   allowEmpty,
+  disabled,
   onConfirm,
+  children,
 }: {
+  title: string;
   value: string;
   /** Shown when there is no value yet. */
   placeholder: string;
   allowEmpty: boolean;
+  disabled?: boolean;
   onConfirm: (name: string) => void;
+  children?: ReactNode;
 }) {
   const [text, setText] = useState<string | null>(null);
   const cancelled = useRef(false);
 
   if (text === null) {
     return (
-      <button
-        type="button"
-        className={value ? "line-name" : "line-name line-empty"}
-        title={value ? "Click to edit" : "Click to fill in"}
-        aria-label={value ? `Edit ${value}` : placeholder}
-        onClick={() => setText(value)}
-      >
-        {value || placeholder}
-      </button>
+      // The title and the space around are a larger target for the mouse and fingers; the button is the keyboard path
+      <div className="line-name" onClick={(e) => !disabled && !(e.target as Element).closest("a") && setText(value)}>
+        <span className="line-title">{title}</span>
+        <span className="line-value">
+          <button
+            type="button"
+            className={value ? "" : "line-empty"}
+            title={value ? `${value} (click to edit)` : "Click to fill in"}
+            aria-label={value ? `Edit ${value}` : placeholder}
+            disabled={disabled}
+          >
+            {value || placeholder}
+          </button>
+          {children}
+        </span>
+      </div>
     );
   }
   return (
-    <input
-      className="line-input"
-      aria-label={value ? `New name for ${value}` : placeholder}
-      placeholder={placeholder}
-      autoFocus
-      value={text}
-      onFocus={(e) => {
-        cancelled.current = false;
-        e.target.select();
-      }}
-      onChange={(e) => setText(e.target.value)}
-      onKeyDown={(e) => {
-        // Enter also validates accents and characters being composed: not the name yet
-        if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
-        e.preventDefault();
-        cancelled.current = e.key === "Escape";
-        e.currentTarget.blur();
-      }}
-      onBlur={() => {
-        const name = text.trim();
-        setText(null);
-        if (!cancelled.current && name !== value && (name || allowEmpty)) onConfirm(name);
-      }}
-    />
+    <div className="line-name">
+      <span className="line-title">{title}</span>
+      <input
+        className="line-input"
+        aria-label={value ? `New name for ${value}` : placeholder}
+        placeholder={placeholder}
+        autoFocus
+        value={text}
+        onFocus={(e) => {
+          cancelled.current = false;
+          e.target.select();
+        }}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          // Enter also validates accents and characters being composed: not the name yet
+          if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+          e.preventDefault();
+          cancelled.current = e.key === "Escape";
+          e.currentTarget.blur();
+        }}
+        onBlur={() => {
+          const name = text.trim();
+          setText(null);
+          if (!cancelled.current && name !== value && (name || allowEmpty)) onConfirm(name);
+        }}
+      />
+    </div>
   );
 }

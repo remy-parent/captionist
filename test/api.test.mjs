@@ -2159,6 +2159,43 @@ describe("draft → review → commit workflow", () => {
     });
   });
 
+  it("splits the text for the review card, and puts it back together as it was", async () => {
+    const { splitText, joinText, settleText, standardLines, mapsUrl, linesToCheck } = await tsImport("../src/shared/lines.ts", import.meta.url);
+    const url = "https://fr.wikipedia.org/wiki/Dijon";
+    const lines = standardLines([
+      { kind: "place", emoji: "📍", text: "Dijon", url: mapsUrl("Dijon"), on: true },
+      { kind: "fact", emoji: "🧐", text: "Une chouette porte bonheur.", on: false },
+      { kind: "wiki", emoji: "📜", text: "", url, on: true },
+    ]);
+    const [place, wiki] = [`📍 Dijon : ${mapsUrl("Dijon")}`, `📜 ${url}`];
+    const text = `La moutarde monte. 🌭\n${place}\n${wiki}`;
+    const { own, shown } = splitText(text, lines);
+    assert.deepEqual(own, ["La moutarde monte. 🌭"]);
+    assert.deepEqual(shown.map((x) => x.row), [place, wiki]);
+
+    // Nothing typed: not one character changes, blank rows and order included
+    const odd = `Haut\n\n${wiki}\nMilieu\n${place}\n`;
+    assert.equal(joinText(odd, lines, splitText(odd, lines).own.join("\n")), odd);
+    // The user's rows change around the lines
+    assert.equal(joinText(text, lines, "Autre phrase"), `Autre phrase\n${place}\n${wiki}`);
+    assert.equal(joinText(text, lines, "Deux\nrangées"), `Deux\nrangées\n${place}\n${wiki}`);
+    assert.equal(joinText(text, lines, ""), `${place}\n${wiki}`);
+    assert.equal(joinText(`Haut\n${wiki}\nBas\n${place}`, lines, "Haut\nFin"), `Haut\n${wiki}\nFin\n${place}`);
+
+    // A line typed by hand: fills an empty one…
+    const art = joinText(text, lines, "La moutarde monte. 🌭\n🎨 La Liseuse");
+    const filled = settleText(art, lines, "fr");
+    assert.equal(filled.lines[1].text, "La Liseuse");
+    assert.deepEqual(linesToCheck(lines, filled.lines), [{ index: 1, text: "La Liseuse" }]);
+    // …or replaces the one there, whose link is built again
+    const renamed = settleText(joinText(text, lines, "La moutarde monte. 🌭\n📍 Beaune"), lines, "fr");
+    assert.equal(renamed.text, `La moutarde monte. 🌭\n📍 Beaune : ${mapsUrl("Beaune")}\n${wiki}`);
+    assert.deepEqual(linesToCheck(lines, renamed.lines), [{ index: 0, text: "Beaune" }]);
+    // A page with another title has to be found again: its old link doesn't stay
+    const page = settleText(joinText(text, lines, "La moutarde monte. 🌭\n📜 Beaune"), lines, "fr");
+    assert.equal(page.lines[3].url, undefined);
+  });
+
   it("converts drafts saved before the lines were part of the text, and checks or unchecks lines in it", async () => {
     const { draft: up } = await postJson("/api/draft", { id: OLD_DRAFT.id }); // loaded when the server started
     const { upgradeDraft, toggleLine, settleText } = await tsImport("../src/shared/lines.ts", import.meta.url);

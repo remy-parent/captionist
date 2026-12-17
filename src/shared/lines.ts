@@ -100,6 +100,55 @@ export const captionOnly = (text: string, lines: InfoLine[] = []): string => row
 /** Another caption above the same lines, as they are in the text. */
 export const replaceCaption = (text: string, lines: InfoLine[], caption: string): string => [caption, ...rowsOf(text, lines, true)].join("\n");
 
+/**
+ * The text as the review card shows it: the user's own rows (edited in the caption box), and the rows of the checked
+ * lines (shown under it). `at`: how many of the user's rows come before that line.
+ */
+export function splitText(text: string, lines: InfoLine[] = []): { own: string[]; shown: { index: number; row: string; at: number }[] } {
+  const rows = text.split("\n");
+  const found = matchRows(rows, lines);
+  const own: string[] = [];
+  const shown: { index: number; row: string; at: number }[] = [];
+  rows.forEach((row, r) => {
+    const index = found[r];
+    if (index !== undefined && lines[index]?.on) shown.push({ index, row, at: own.length });
+    else own.push(row);
+  });
+  return { own, shown };
+}
+
+/**
+ * The whole text again after the user edited their own rows (`typed`): each line stays where it was between them, the
+ * last ones at the end. A line typed by hand ("📍 name") takes the place of the one already there.
+ */
+export function joinText(text: string, lines: InfoLine[], typed: string): string {
+  const { own, shown } = splitText(text, lines);
+  if (typed === own.join("\n")) return text;
+  const next = typed ? typed.split("\n") : [];
+  let same = 0; // unchanged rows at the start, then at the end
+  while (same < Math.min(own.length, next.length) && own[same] === next[same]) same++;
+  let tail = 0;
+  while (tail < Math.min(own.length, next.length) - same && own.at(-1 - tail) === next.at(-1 - tail)) tail++;
+
+  const kept = shown.filter(({ index }) => {
+    const line = lines[index];
+    if (!line) return true;
+    const r = next.findIndex((row, i) => i > 0 && !own.includes(row) && afterEmoji(row, line.emoji));
+    if (r < 0) return true;
+    // Its link, not shown while typing, is kept so that it gets rebuilt for the new name
+    if (line.url && (line.kind === "place" || line.kind === "recipe") && !/https?:\/\//.test(next[r] ?? "")) next[r] += ` : ${line.url}`;
+    return false;
+  });
+  const out: string[] = [];
+  let used = 0;
+  for (const { row, at } of kept) {
+    const to = at >= own.length - tail ? next.length - (own.length - at) : at <= same ? at : next.length - tail;
+    while (used < to) out.push(next[used++] ?? "");
+    out.push(row);
+  }
+  return [...out, ...next.slice(used)].join("\n");
+}
+
 export type TextAndLines = { text: string; lines: InfoLine[] };
 
 /** The link for a name typed by the user. `city`: where the photo was taken. */
