@@ -27,6 +27,6 @@ export function joinParts(parts: (string | null | undefined)[]): string {
 }
 
 export type NearbyKind =
-  | "fountain" | "artwork" | "monument" | "attraction" | "museum" | "viewpoint" | "historic" | "park" | "garden" | "square";
+  | "fountain" | "artwork" | "monument" | "attraction" | "museum" | "viewpoint" | "historic" | "bridge" | "tower" | "worship" | "park" | "garden" | "square";
 /** A landmark around a photo. `meters`: distance to the photo. */
 export type NearbyPlace = { name: string; kinds: NearbyKind[]; meters: number };

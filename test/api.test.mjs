@@ -36,6 +36,7 @@ const OLD_DRAFT = {
 };
 let photos; // from POST /api/selection
 let library; // fake Photos library folder
+let data; // fake Wikidata: { url, requests, fail }
 let wiki; // fake Wikipedia: { url, requests, fail }
 let near; // fake Photon (landmarks nearby): { url, requests, fail, places }
 let geo; // fake Nominatim: { url, requests, fail }
@@ -76,7 +77,8 @@ function startFakePhoton() {
     state.requests.push({ path: url.pathname, params: url.searchParams, ua: req.headers["user-agent"] });
     if (state.fail) return void res.writeHead(502).end("busy");
     const list = state.places[`${url.searchParams.get("lat")},${url.searchParams.get("lon")}`] ?? [];
-    const features = list.map(([name, tag, lat, lon]) => {
+    const asked = url.searchParams.getAll("osm_tag");
+    const features = list.filter(([, tag]) => asked.includes(tag.replace("=", ":")) || /hotel|building/.test(tag)).map(([name, tag, lat, lon]) => {
       const [osm_key, osm_value] = tag.split("=");
       return { type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] }, properties: { name, osm_key, osm_value } };
     });
@@ -89,12 +91,20 @@ function startFakePhoton() {
 
 // Fake MediaWiki API, at /fr/w/api.php and /en/w/api.php
 function startFakeWikipedia() {
-  const state = { requests: [], fail: false };
+  const state = { requests: [], fail: false, busy: 0 };
   const pages = {
     "fr:Palais des festivals": { ns: 0, title: "Palais des festivals", pageprops: { disambiguation: "" } },
     "fr:Palais des festivals et des congrès de Cannes": { ns: 0, title: "Palais des festivals et des congrès de Cannes" },
     "fr:Boulevard de la Croisette": { ns: 0, title: "Boulevard de la Croisette" },
     "fr:Pan-bagnat": { ns: 0, title: "Pan-bagnat" },
+    "fr:La Joconde": { ns: 0, title: "La Joconde", extract: "La Joconde est un tableau de Léonard de Vinci." },
+    "fr:Guernica": { ns: 0, title: "Guernica", extract: "Guernica est une commune de Biscaye. Son bombardement a inspiré Picasso." },
+    "fr:Guernica (Picasso)": { ns: 0, title: "Guernica (Picasso)", extract: "Guernica est une peinture de Pablo Picasso." },
+    "fr:Les Nymphéas": { ns: 0, title: "Les Nymphéas", extract: "Les Nymphéas sont une série de tableaux (peinture à l'huile) de Claude Monet." },
+    "fr:Le Baiser": { ns: 0, title: "Le Baiser", extract: "Le Baiser est une sculpture d'Auguste Rodin." },
+    "fr:Étienne d'Antoine": { ns: 0, title: "Étienne Dantoine", extract: "Étienne Dantoine est un sculpteur français." },
+    "fr:Jean Homonyme": { ns: 0, title: "Jean Homonyme", extract: "Jean Homonyme est un footballeur français." },
+    "en:Balloon Girl": { ns: 0, title: "Girl with Balloon", extract: "Girl with Balloon is a series of murals by Banksy." },
     "fr:Socca": { ns: 0, title: "Socca" },
     "fr:Parc Jourdan": { ns: 0, title: "Parc Jourdan", coordinates: [{ lat: 43.521, lon: 5.4484 }] },
     "fr:Parc Lointain": { ns: 0, title: "Parc Lointain", coordinates: [{ lat: 48.85, lon: 2.35 }] },
@@ -107,21 +117,51 @@ function startFakeWikipedia() {
     const url = new URL(req.url, "http://x");
     const lang = url.pathname.split("/")[1];
     const search = url.searchParams.get("srsearch");
-    const title = url.searchParams.get("titles") ?? `search ${search}`;
+    const withPages = url.searchParams.get("gsrsearch");
+    const title = url.searchParams.get("titles") ?? `search ${search ?? withPages}`;
     state.requests.push(`${lang}:${title}`);
     if (state.fail) return void res.writeHead(503).end();
+    if (state.busy-- > 0) return void res.writeHead(429, { "retry-after": "0" }).end();
     if (search) {
       // Same order as the real one: close titles first, not always the right place
-      const results = lang === "fr" ? ["Palais des festivals", "Palais des festivals de Bayreuth", "Palais des festivals et des congrès de Cannes"] : [];
+      const results = lang !== "fr" ? [] : ["Palais des festivals", "Palais des festivals de Bayreuth", "Palais des festivals et des congrès de Cannes"];
       return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ query: { search: results.map((t) => ({ ns: 0, title: t })) } }));
     }
-    const page = pages[`${lang}:${title}`] ?? { ns: 0, title, missing: true };
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ query: { pages: [page] } }));
+    const titles = withPages ? (lang === "fr" && withPages.startsWith("Guernica") ? ["Guernica (Picasso)", "Guernica"] : []) : title.split("|");
+    const found = titles.map((t, i) => ({ ...(pages[`${lang}:${t}`] ?? { ns: 0, title: t, missing: true }), ...(withPages ? { index: titles.length - i } : {}) }));
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ query: { pages: found } }));
   });
   return new Promise((resolve) =>
     server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}/{lang}` }))),
   );
 }
+// Fake Wikidata: search by name, then the items and their creators
+function startFakeWikidata() {
+  const state = { requests: [], fail: false };
+  const claims = (o) => Object.fromEntries(Object.entries(o).map(([k, value]) => [k, [{ mainsnak: { datavalue: { value } } }]]));
+  const at = (latitude, longitude) => ({ latitude, longitude });
+  const items = {
+    Q1: { name: "fontaine des Licornes", claims: claims({ P625: at(43.6121, 3.8748), P380: "PA00103540", P373: "Fontaine des Licornes (Montpellier)" }) },
+    Q2: { name: "Cascade du château", claims: claims({ P625: at(43.6955, 7.28), P373: "Cascade du château (Nice)" }) },
+    Q3: { name: "Sphère Bleue", claims: claims({ P170: { id: "Q9" } }) },
+    Q4: { name: "Tour Bellanda", claims: claims({ P625: at(43.695, 7.279) }), sitelinks: { frwiki: { title: "Tour Bellanda (Nice)" } } },
+    Q9: { name: "Anna Exemple", claims: {}, labels: { fr: { value: "Anna Exemple" } } },
+  };
+  const server = http.createServer((req, res) => {
+    const q = new URL(req.url, "http://x").searchParams;
+    state.requests.push(Object.fromEntries(q));
+    if (state.fail) return void res.writeHead(503).end();
+    const wanted = q.get("search")?.toLowerCase();
+    const body = wanted
+      ? { search: Object.entries(items).filter(([, i]) => i.name.toLowerCase() === wanted).map(([id, i]) => ({ id, label: i.name })) }
+      : { entities: Object.fromEntries(q.get("ids").split("|").map((id) => [id, items[id]])) };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+  });
+  return new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(Object.assign(state, { server, url: `http://127.0.0.1:${server.address().port}` }))),
+  );
+}
+
 const photosDb = () => path.join(library, "database", "Photos.sqlite");
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
@@ -213,6 +253,7 @@ before(async () => {
   geo = await startFakeNominatim();
   near = await startFakePhoton();
   wiki = await startFakeWikipedia();
+  data = await startFakeWikidata();
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
@@ -228,6 +269,7 @@ before(async () => {
       CAPTIONIST_GEOCODER_URL: geo.url,
       CAPTIONIST_WIKIPEDIA_URL: wiki.url,
       CAPTIONIST_NEARBY_URL: near.url,
+      CAPTIONIST_WIKIDATA_URL: data.url,
       CAPTIONIST_NEARBY_INTERVAL_MS: "0",
       CAPTIONIST_NEARBY_PAUSE_MS: "500",
       CAPTIONIST_WIKIPEDIA_INTERVAL_MS: "0",
@@ -257,6 +299,7 @@ after(() => {
   geo?.server.close();
   near?.server.close();
   wiki?.server.close();
+  data?.server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -517,7 +560,7 @@ describe("draft → review → commit workflow", () => {
       await one(photos[0]);
       const { format } = mock.calls.at(-1);
       assert.equal(format.type, "json_schema");
-      const fields = ["caption", "landmark_name", "landmark_city", "fun_fact", "wiki_title", "wiki_lang", "food_name", "extras"];
+      const fields = ["caption", "landmark_name", "landmark_city", "art_title", "art_artist", "art_wiki", "fun_fact", "wiki_title", "wiki_lang", "food_name", "extras"];
       assert.deepEqual(format.schema.required, fields);
       assert.deepEqual(Object.keys(format.schema.properties), fields);
       assert.equal(format.schema.additionalProperties, false);
@@ -1042,7 +1085,7 @@ describe("draft → review → commit workflow", () => {
 
     it("unchecked: other numbers, the fun fact, and words from the owner are not mistaken for the date", async () => {
       const fact = await gen([{ caption: "Plus de 20260 vagues", fun_fact: "Ouvert en juin 2026." }]);
-      assert.deepEqual([fact.calls, fact.draft.lines[1].text], [1, "Ouvert en juin 2026."]);
+      assert.deepEqual([fact.calls, fact.draft.lines[2].text], [1, "Ouvert en juin 2026."]);
       assert.equal((await gen(["Le festival Juin en fête"], { globalContext: "Festival Juin en fête" })).calls, 1);
       await load("2026-03-08T12:00:00.000Z");
       assert.equal((await gen(["Une photo de la planète Mars"])).calls, 1);
@@ -1203,7 +1246,7 @@ describe("draft → review → commit workflow", () => {
       await gen("A1", { fun_fact: "Un fait." });
       const before = geo.requests.length;
       mock.queue.push(reply(JSON.stringify({ fun_fact: "Un autre fait." })));
-      await postJson("/api/line", { id: id("A1"), index: 1, includeMeta: true, globalContext: "" });
+      await postJson("/api/line", { id: id("A1"), index: 2, includeMeta: true, globalContext: "" });
       assert.match(mock.calls.at(-1).text, /^Lieu d'après Photos .* : Palace of the Popes, Avignon, France$/m);
       assert.equal(geo.requests.length, before);
     });
@@ -1350,7 +1393,7 @@ describe("draft → review → commit workflow", () => {
     const SQUARE = { lat: 43.612, lon: 3.8748 };
     const LIST =
       "Lieux connus à proximité, du plus proche au plus éloigné (pas forcément sur la photo) : " +
-      "Fontaine des Licornes (œuvre d'art, fontaine, 4 m) ; Musée Un (musée, 22 m) ; Parc Deux (parc, 33 m) ; Monument Trois (monument, 44 m) ; Vue Quatre (point de vue, 55 m)";
+      "Fontaine des Licornes (œuvre d'art, fontaine, 4 m) ; Musée Un (musée, 22 m) ; Parc Deux (parc, 33 m) ; Monument Trois (monument, 44 m) ; Vue Quatre (point de vue, 55 m) ; Pont Proche (pont, 197 m)";
     const load = async (list) => {
       fs.writeFileSync(
         path.join(tmp, "selection.json"),
@@ -1368,6 +1411,8 @@ describe("draft → review → commit workflow", () => {
     before(async () => {
       near.places["43.6120,3.8748"] = [
         ["Trop Loin", "tourism=attraction", 43.613072, 3.8748],
+        ["Pont Proche", "man_made=bridge", 43.613772, 3.8748],
+        ["Pont Trop Loin", "man_made=bridge", 43.615772, 3.8748],
         ["Cinquième", "leisure=garden", 43.6126, 3.8748],
         ["Vue Quatre", "tourism=viewpoint", 43.612495, 3.8748],
         ["Monument Trois", "historic=memorial", 43.612396, 3.8748],
@@ -1390,6 +1435,7 @@ describe("draft → review → commit workflow", () => {
       assert.match(call.system, /Être le plus proche ne suffit pas/);
       assert.deepEqual([place.text, place.on], ["Fontaine des Licornes", true]);
       assert.match(place.url, /query=Fontaine%20des%20Licornes%2C%20Montpellier$/);
+      assert.deepEqual(requests.map((q) => [q.params.get("radius"), q.params.getAll("osm_tag").includes("man_made:bridge")]), [["0.1", false], ["0.3", true]], "bridges from farther away");
       const [{ path: asked, params, ua }] = requests;
       assert.deepEqual([asked, params.get("lat"), params.get("lon"), params.get("radius"), params.get("lang")], ["/reverse", "43.6120", "3.8748", "0.1", "fr"], "position rounded to ~10 m");
       assert.ok(params.getAll("osm_tag").includes("amenity:fountain") && !params.getAll("osm_tag").some((t) => /hotel|building/.test(t)));
@@ -1400,7 +1446,7 @@ describe("draft → review → commit workflow", () => {
       const { place, requests, call } = await gen("B1");
       assert.deepEqual([place.text, place.on, requests.length], ["Place de la Canourgue, Montpellier", false, 0]);
       assert.ok(call.text.includes(LIST));
-      assert.ok(JSON.parse(fs.readFileSync(path.join(tmp, "nearby.json"), "utf8"))["43.6120,3.8748,fr"]);
+      assert.ok(JSON.parse(fs.readFileSync(path.join(tmp, "landmarks.json"), "utf8"))["43.6120,3.8748,fr"]);
     });
 
     it("is written in English for an English caption", async () => {
@@ -1439,7 +1485,7 @@ describe("draft → review → commit workflow", () => {
         near.fail = false;
       }
       await new Promise((r) => setTimeout(r, 600));
-      assert.equal((await gen("N7")).requests.length, 1, "errors are not cached");
+      assert.equal((await gen("N7")).requests.length, 2, "errors are not cached");
       assert.equal((await gen("N7")).requests.length, 0, "nothing there: cached");
     });
 
@@ -1466,14 +1512,14 @@ describe("draft → review → commit workflow", () => {
       const events = await generate({ ids: [id], globalContext: "", includeMeta: true, style: "short", lang: "fr", tones: ["funny"], perPhoto: {}, ...extra });
       assert.equal(events[0].type, "draft", events[0].message);
       const { caption, lines } = events[0].draft;
-      assert.deepEqual(lines.slice(0, 4).map((l) => l.kind), ["place", "fact", "wiki", "recipe"], "always there");
+      assert.deepEqual(lines.slice(0, 5).map((l) => l.kind), ["place", "art", "fact", "wiki", "recipe"], "always there");
       assert.ok(lines.every((l) => filled(l) || !l.on), "an empty line is never checked");
       assert.equal(caption, ["Une légende", ...text(lines.filter((l) => l.on))].join("\n"), "checked lines are in the text");
       return lines.filter(filled);
     };
     const filled = (l) => Boolean(l.text || l.url);
     // Where each line is in a draft; extras come after
-    const [PLACE, FACT, WIKI, RECIPE, EXTRA] = [0, 1, 2, 3, 4];
+    const [PLACE, ART, FACT, WIKI, RECIPE, EXTRA] = [0, 1, 2, 3, 4, 5];
     const text = (lines) => lines.map((l) => `${l.emoji} ${[l.text, l.url].filter(Boolean).join(" : ")}`);
     const save = async (id, caption) => (await postJson("/api/draft", { id, caption })).draft;
     const draft = async (id) => draftOf((await getJson("/api/photos")).photos, id);
@@ -1588,7 +1634,7 @@ describe("draft → review → commit workflow", () => {
       const calls = mock.calls.length;
       const on = (d) => [d.lines[FACT].on, d.lines[RECIPE].on];
       assert.deepEqual(on(await save(NO_GPS, `Une légende\n${recipe}`)), [false, true]);
-      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[NO_GPS].lines.map((l) => l.on), [false, false, false, true]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[NO_GPS].lines.map((l) => l.on), [false, false, false, false, true]);
 
       const mine = `  Ma légende\n\n${recipe}\n🧐 Un fait, ❤️ à moi.\n#perso `;
       await postJson("/api/draft", { id: NO_GPS, status: "approved" });
@@ -1636,7 +1682,7 @@ describe("draft → review → commit workflow", () => {
       await gen(NO_GPS, { fun_fact: "Un fait." });
       const d = await save(NO_GPS, "Une légende\n🧐 Un fait.\n📍 Nice");
       assert.equal(d.caption, `Une légende\n🧐 Un fait.\n📍 Nice : ${MAPS}Nice`);
-      assert.deepEqual(d.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", true], ["wiki", false], ["recipe", false]]);
+      assert.deepEqual(d.lines.map((l) => [l.kind, l.on]), [["place", true], ["art", false], ["fact", true], ["wiki", false], ["recipe", false]]);
     });
 
     describe("editing the name of a line", () => {
@@ -1663,7 +1709,7 @@ describe("draft → review → commit workflow", () => {
         const r = await edit(AIX, 0, "  Parc de la   Torse ");
         // The page was about another place: out of the text, but still offered
         assert.equal(r.draft.caption, `Une légende\n${TORSE}\n🧐 Un fait.`);
-        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on, filled(l)]), [["place", true, true], ["fact", true, true], ["wiki", false, true], ["recipe", false, false]]);
+        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on, filled(l)]), [["place", true, true], ["art", false, false], ["fact", true, true], ["wiki", false, true], ["recipe", false, false]]);
         assert.equal(r.message, "No Wikipedia page found for this place. The 📜 line was unchecked.");
         const saved = JSON.parse(fs.readFileSync(path.join(tmp, "drafts.json"), "utf8"))[AIX];
         assert.deepEqual([saved.place, saved.placeSource, saved.city], ["Parc de la Torse", "owner", "Aix-en-Provence"]);
@@ -1679,7 +1725,7 @@ describe("draft → review → commit workflow", () => {
         await edit(AIX, 0, "");
         await gen(AIX, { food_name: "Calisson" });
         const r = await edit(AIX, 0, "Parc Jourdan");
-        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on]), [["place", true], ["fact", false], ["wiki", true], ["recipe", true]]);
+        assert.deepEqual(r.draft.lines.map((l) => [l.kind, l.on]), [["place", true], ["art", false], ["fact", false], ["wiki", true], ["recipe", true]]);
         assert.match(r.draft.caption, new RegExp(`\\n${JOURDAN.replace(/[.]/g, "\\.")}\\n🍽️ Calisson`));
       });
 
@@ -1780,10 +1826,10 @@ describe("draft → review → commit workflow", () => {
         assert.equal((await fetch(base + "/api/selection", post({}))).status, 200);
       });
 
-      it("the four lines are there, and nothing of them is written to Photos or sent to Claude", async () => {
+      it("the standard lines are there, and nothing of them is written to Photos or sent to Claude", async () => {
         assert.deepEqual(await gen(EMPTY, {}), []);
         const d = await draft(EMPTY);
-        assert.deepEqual(d.lines, [["place", "📍"], ["fact", "🧐"], ["wiki", "📜"], ["recipe", "🍽️"]].map(([kind, emoji]) => ({ kind, emoji, text: "", on: false })));
+        assert.deepEqual(d.lines, [["place", "📍"], ["art", "🎨"], ["fact", "🧐"], ["wiki", "📜"], ["recipe", "🍽️"]].map(([kind, emoji]) => ({ kind, emoji, text: "", on: false })));
         await postJson("/api/draft", { id: EMPTY, status: "approved" });
         await postJson("/api/commit", { ids: [EMPTY] });
         assert.deepEqual(readSets().at(-1), { id: EMPTY, text: "Une légende" });
@@ -1812,7 +1858,7 @@ describe("draft → review → commit workflow", () => {
         await gen(EMPTY, {});
         const typed = await save(EMPTY, "Une légende\n🧐 Mon fait.\n📜 Socca\n🍽️ Socca");
         assert.equal(typed.caption, `Une légende\n🧐 Mon fait.\n📜 Socca\n${recipe}`);
-        assert.deepEqual(typed.lines.map((l) => l.on), [false, true, true, true]);
+        assert.deepEqual(typed.lines.map((l) => l.on), [false, false, true, true, true]);
         const r = await refresh(EMPTY, WIKI);
         assert.equal(r.calls, 0);
         assert.equal(r.draft.caption, `Une légende\n🧐 Mon fait.\n📜 https://fr.wikipedia.org/wiki/Socca\n${recipe}`);
@@ -1832,7 +1878,7 @@ describe("draft → review → commit workflow", () => {
         const r = await refresh(EMPTY, FACT, { fun_fact: "La socca est niçoise." });
         assert.equal(r.calls, 1);
         assert.equal(r.draft.caption, `Une légende\n🧐 La socca est niçoise.\n${recipe}`);
-        assert.deepEqual(r.draft.lines.map((l) => l.on), [false, true, false, true]);
+        assert.deepEqual(r.draft.lines.map((l) => l.on), [false, false, true, false, true]);
         const { text: sent, system, format } = mock.calls.at(-1);
         assert.deepEqual(Object.keys(format.schema.properties), ["fun_fact"]);
         assert.match(system, /Trouve une anecdote .*ou simplement ce que montre la photo/);
@@ -1864,6 +1910,135 @@ describe("draft → review → commit workflow", () => {
       });
     });
 
+    describe("🎨 artwork", () => {
+      const ART1 = "LA/L0/001"; // next to the Fontaine des Licornes
+      const ART2 = "LB/L0/001"; // no position
+      const ART3 = "LC/L0/001"; // Nice
+      const FOUNTAIN = "https://pop.culture.gouv.fr/notice/merimee/PA00103540";
+      const call = async (route, id, extra, ...answers) => {
+        mock.queue.push(...answers.map((a) => reply(JSON.stringify(a))));
+        const before = mock.calls.length;
+        const r = await postJson(route, { id, index: ART, includeMeta: true, globalContext: "", ...extra });
+        assert.equal(mock.queue.length, 0, "every scripted answer is used");
+        return { ...r, line: r.draft.lines[extra.index ?? ART], calls: mock.calls.length - before };
+      };
+      const edit = (id, name, extra = {}) => call("/api/line/edit", id, { text: name, ...extra });
+      const refresh = (id, ...answers) => call("/api/line", id, {}, ...answers);
+      const art = async (fields, id = ART2, extra = {}) => (await gen(id, fields, extra)).find((l) => l.kind === "art");
+
+      before(async () => {
+        const photo = (id, location) => ({ id, filename: `${id.slice(0, 2)}.HEIC`, description: null, date: null, location });
+        const all = JSON.parse(fs.readFileSync(path.join(tmp, "selection.json"), "utf8"));
+        fs.writeFileSync(path.join(tmp, "selection.json"), JSON.stringify([...all, photo(ART1, { lat: 43.612, lon: 3.8748 }), photo(ART2, null), photo(ART3, { lat: 43.69541, lon: 7.27981 })]));
+        assert.equal((await fetch(base + "/api/selection", post({}))).status, 200);
+      });
+
+      it("title, artist and the artwork's own page, after 📍", async () => {
+        const lines = await gen(ART2, { landmark_name: "Tour Bellanda", art_title: "La Joconde", art_artist: "Léonard de Vinci", art_wiki: "La Joconde", fun_fact: "Un fait." });
+        assert.deepEqual(lines.map((l) => l.kind), ["place", "art", "fact"]);
+        assert.equal(text(lines)[1], "🎨 La Joconde, Léonard de Vinci : https://fr.wikipedia.org/wiki/La_Joconde");
+        assert.equal(lines[1].on, true);
+      });
+
+      it("Claude must recognize it, with the nearby places only as hints", async () => {
+        await gen(ART1, {});
+        const { system, format, text: sent } = mock.calls.at(-1);
+        assert.match(system, /Les œuvres d'art ou musées proches listés dans le message sont des indices, pas des preuves/);
+        assert.match(system, /Ne devine jamais un titre ni un artiste/);
+        assert.match(sent, /Fontaine des Licornes \(œuvre d'art, fontaine, 4 m\)/);
+        assert.ok(["art_title", "art_artist", "art_wiki"].every((f) => format.schema.required.includes(f)));
+        assert.equal((await draft(ART1)).lines[ART].text, "", "not sure: empty");
+        await gen(ART1, {}, { lang: "en" });
+        assert.match(mock.calls.at(-1).system, /Never guess a title or an artist/);
+      });
+
+      it("the page must be about the work: not the town of the same name", async () => {
+        assert.equal((await art({ art_title: "Guernica", art_artist: "Pablo Picasso" })).url, "https://fr.wikipedia.org/wiki/Guernica_(Picasso)"); 
+        assert.equal((await art({ art_title: "Le Baiser", art_artist: "Gustav Klimt" })).url, undefined, "someone else's Kiss");
+        assert.equal((await art({ art_title: "La Fille", art_artist: "Banksy", art_wiki: "Balloon Girl" })).url, "https://en.wikipedia.org/wiki/Girl_with_Balloon");
+      });
+
+      it("no article: another site, if it is the same artwork (its artist, or the same spot)", async () => {
+        const fountain = { art_title: "Fontaine des Licornes", art_artist: "Étienne d'Antoine" };
+        assert.equal((await art(fountain, ART1)).url, FOUNTAIN);
+        assert.ok(!JSON.stringify(data.requests).includes("43.6"), "the position isn't sent");
+        assert.equal((await art({ art_title: "Sphère Bleue", art_artist: "Anna Exemple" })).url, "https://www.wikidata.org/wiki/Q3");
+        assert.equal((await art({ art_title: "Sphère Bleue", art_artist: "Paul Autre" })).url, undefined);
+      });
+
+      it("then the artist's article, if it is an artist; otherwise no link", async () => {
+        const fountain = { art_title: "Fontaine des Licornes", art_artist: "Étienne d'Antoine" };
+        assert.equal((await art(fountain)).url, "https://fr.wikipedia.org/wiki/%C3%89tienne_Dantoine", "no position to tell which fountain");
+        const line = await art({ art_title: "Œuvre Inconnue", art_artist: "Jean Homonyme" });
+        assert.deepEqual([line.text, line.url, line.on], ["Œuvre Inconnue, Jean Homonyme", undefined, true]);
+        assert.match((await draft(ART2)).caption, /^🎨 Œuvre Inconnue, Jean Homonyme$/m);
+      });
+
+      it("asks once more when Wikipedia says there are too many requests", async () => {
+        wiki.busy = 1;
+        assert.equal((await art({ art_title: "Les Nymphéas", art_artist: "Claude Monet" })).url, "https://fr.wikipedia.org/wiki/Les_Nymph%C3%A9as");
+        assert.ok(wiki.busy <= 0);
+      });
+
+      it("Wikipedia and Wikidata down: the artwork without a link", async () => {
+        wiki.fail = data.fail = true;
+        try {
+          assert.deepEqual(text([await art({ art_title: "Œuvre Hors Ligne", art_artist: "Anna Exemple" })]), ["🎨 Œuvre Hors Ligne, Anna Exemple"]);
+        } finally {
+          wiki.fail = data.fail = false;
+        }
+      });
+
+      it("typed by the user: checked and linked without Claude; ↻ fills or replaces it", async () => {
+        await gen(ART2, {});
+        const typed = await edit(ART2, "La Joconde, Léonard de Vinci");
+        assert.deepEqual([typed.calls, typed.draft.caption], [0, "Une légende\n🎨 La Joconde, Léonard de Vinci : https://fr.wikipedia.org/wiki/La_Joconde"]);
+        const alone = await edit(ART2, "La Joconde");
+        assert.equal(alone.line.url, "https://fr.wikipedia.org/wiki/La_Joconde");
+        const unknown = await edit(ART2, "Dessin de Léa");
+        assert.deepEqual([unknown.line.text, unknown.line.url, unknown.line.on, unknown.message], ["Dessin de Léa", undefined, true, "No page found for this artwork: no link."]);
+        const next = await refresh(ART2, { art_title: "Le Baiser", art_artist: "Auguste Rodin", art_wiki: "Le Baiser" });
+        assert.deepEqual(Object.keys(mock.calls.at(-1).format.schema.properties), ["art_title", "art_artist", "art_wiki"]);
+        assert.match(mock.calls.at(-1).text, /Dessin de Léa/, "to avoid");
+        assert.equal(next.draft.caption, "Une légende\n🎨 Le Baiser, Auguste Rodin : https://fr.wikipedia.org/wiki/Le_Baiser");
+        await gen(ART2, {});
+        assert.equal((await refresh(ART2, { art_title: "" })).message, "Nothing to propose: Claude isn't sure of anything here.");
+        assert.equal((await refresh(ART2, { art_title: "La Joconde", art_artist: "Léonard de Vinci" })).line.on, true);
+      });
+
+      it("renamed in the caption: the old link goes, and the page asks for the new one", async () => {
+        const { linesToCheck, standardLines } = await tsImport("../src/shared/lines.ts", import.meta.url);
+        await gen(ART2, { art_title: "La Joconde", art_artist: "Léonard de Vinci" });
+        const before = await draft(ART2);
+        const renamed = await save(ART2, before.caption.replace("La Joconde, Léonard de Vinci", "Le Baiser, Auguste Rodin"));
+        assert.equal(renamed.caption, "Une légende\n🎨 Le Baiser, Auguste Rodin");
+        assert.deepEqual(linesToCheck(before.lines, renamed.lines), [{ index: ART, text: "Le Baiser, Auguste Rodin" }]);
+        assert.equal((await edit(ART2, "Le Baiser, Auguste Rodin")).line.url, "https://fr.wikipedia.org/wiki/Le_Baiser");
+        // A 🎨 extra from before this line existed
+        const old = standardLines([{ kind: "extra", emoji: "🎨", text: "Expo", on: true }]);
+        assert.deepEqual(old.map((l) => [l.kind, l.text]), [["place", ""], ["art", "Expo"], ["fact", ""], ["wiki", ""], ["recipe", ""]]);
+        assert.equal(standardLines(old), old);
+      });
+
+      it("📜 also looks elsewhere for a landmark without an article, and never repeats the 🎨 link", async () => {
+        const lines = await gen(ART3, { landmark_name: "Cascade du château", landmark_city: "Nice" });
+        assert.equal(text(lines).at(-1), "📜 Cascade du château : https://commons.wikimedia.org/wiki/Category:Cascade_du_ch%C3%A2teau_(Nice)");
+        assert.equal((await gen(ART3, { landmark_name: "Tour Bellanda", landmark_city: "Nice" })).at(-1).url, "https://fr.wikipedia.org/wiki/Tour_Bellanda_(Nice)", "an article under another title");
+        const both = await gen(ART1, { landmark_name: "Fontaine des Licornes", landmark_city: "Montpellier", art_title: "Fontaine des Licornes" });
+        assert.deepEqual(both.map((l) => l.kind), ["place", "art"]);
+        const typed = await edit(ART1, "Fontaine des Licornes", { index: PLACE });
+        assert.equal(typed.draft.lines[WIKI].url, FOUNTAIN);
+        await edit(ART1, "", { index: PLACE });
+      });
+
+      it("asks for real names in the caption, whatever the tone", async () => {
+        await gen(ART2, {}, { tones: ["obvious"] });
+        assert.match(mock.calls.at(-1).system, /appelle-le par son nom \(« le pont du Gard », pas « un pont »\), quel que soit le ton\. .*Sinon, reste général, sans deviner\./);
+        await gen(ART2, {}, { lang: "en" });
+        assert.match(mock.calls.at(-1).system, /call it by that name .*not "a bridge"/);
+      });
+    });
+
     describe("↻ another proposal for one line", () => {
       const refresh = async (id, index, ...answers) => {
         mock.queue.push(...answers.map((a) => reply(JSON.stringify(a))));
@@ -1876,7 +2051,7 @@ describe("draft → review → commit workflow", () => {
       it("replaces only that line, and sends every earlier value to avoid", async () => {
         await gen(REFRESHED, { fun_fact: "Fait un.", food_name: "Socca" });
         await save(REFRESHED, `Ma légende à moi\n🧐 Fait un.\n${recipe}`);
-        const first = await refresh(REFRESHED, 1, { fun_fact: "Fait deux." });
+        const first = await refresh(REFRESHED, FACT, { fun_fact: "Fait deux." });
         assert.equal(first.draft.caption, `Ma légende à moi\n🧐 Fait deux.\n${recipe}`);
         const call = mock.calls.at(-1);
         assert.deepEqual(Object.keys(call.format.schema.properties), ["fun_fact"]);
@@ -1884,7 +2059,7 @@ describe("draft → review → commit workflow", () => {
         assert.match(call.text, /^Contexte général : Vacances$/m);
         assert.match(call.text, /Déjà proposé, à éviter :\n- Fait un\.\n/);
         assert.match(call.system, /N'écris jamais d'URL/);
-        const second = await refresh(REFRESHED, 1, { fun_fact: "Fait trois." });
+        const second = await refresh(REFRESHED, FACT, { fun_fact: "Fait trois." });
         assert.match(mock.calls.at(-1).text, /à éviter :\n- Fait un\.\n- Fait deux\.\n/);
         assert.deepEqual(second.draft.lines.filter(filled).map((l) => [l.text, l.on]), [["Cascade du château, Nice", false], ["Fait trois.", true], ["Socca", true]]);
       });
@@ -1901,9 +2076,9 @@ describe("draft → review → commit workflow", () => {
         const ok = await refresh(REFRESHED, 0, { landmark_name: "Cascade du chateau", landmark_city: "Nice" }, { landmark_name: "Port Lympia", landmark_city: "Nice" });
         assert.equal(ok.calls, 2);
         assert.equal(ok.draft.lines[0].text, "Port Lympia");
-        const same = await refresh(REFRESHED, 1, { fun_fact: "Fait un !" }, { fun_fact: "FAIT DEUX" });
+        const same = await refresh(REFRESHED, FACT, { fun_fact: "Fait un !" }, { fun_fact: "FAIT DEUX" });
         assert.equal(same.message, "Nothing else to propose.");
-        assert.deepEqual((await draft(REFRESHED)).lines[1], before.lines[1]);
+        assert.deepEqual((await draft(REFRESHED)).lines[FACT], before.lines[FACT]);
       });
 
       it("says when there is nothing else to propose, without retrying", async () => {
@@ -1932,7 +2107,7 @@ describe("draft → review → commit workflow", () => {
         await postJson("/api/draft", { id: REFRESHED, status: "approved" });
         await postJson("/api/commit", { ids: [REFRESHED] });
         assert.equal((await refresh(REFRESHED, 0, { landmark_name: "Tour Bellanda" })).draft.status, "written");
-        assert.equal((await refresh(REFRESHED, 1, { fun_fact: "Fait deux." })).draft.status, "approved");
+        assert.equal((await refresh(REFRESHED, FACT, { fun_fact: "Fait deux." })).draft.status, "approved");
       });
 
       it("rejects an unknown line", async () => {
@@ -1947,26 +2122,26 @@ describe("draft → review → commit workflow", () => {
     const { upgradeDraft, toggleLine, settleText } = await tsImport("../src/shared/lines.ts", import.meta.url);
     const place = "📍 La Croisette, Cannes : https://www.google.com/maps/search/?api=1&query=La%20Croisette%2C%20Cannes";
     assert.equal(up.caption, `Une légende\n${place}\n🎬 Un film`);
-    assert.deepEqual(up.lines.map((l) => l.kind), ["place", "fact", "wiki", "recipe", "extra"]);
+    assert.deepEqual(up.lines.map((l) => l.kind), ["place", "art", "fact", "wiki", "recipe", "extra"]);
     assert.equal(upgradeDraft(up), up, "only once");
 
     // Checkboxes: a line goes back to its own place, around the user's edits
     const typed = `Ma version\n${place}\nune note\n🎬 Un film`;
-    const added = toggleLine(typed, up.lines, 1, true);
+    const added = toggleLine(typed, up.lines, 2, true);
     assert.equal(added.text, `Ma version\n${place}\n🧐 Un fait.\nune note\n🎬 Un film`);
-    assert.equal(toggleLine(added.text, added.lines, 1, false).text, typed);
+    assert.equal(toggleLine(added.text, added.lines, 2, false).text, typed);
     const all = up.lines.map((l) => ({ ...l, on: false }));
     assert.equal(toggleLine("Ma version\n🎬 Un film", up.lines, 0, true).text, `Ma version\n${place}\n🎬 Un film`);
-    assert.equal(toggleLine("Ma version\n", all, 4, true).text, "Ma version\n🎬 Un film");
+    assert.equal(toggleLine("Ma version\n", all, 5, true).text, "Ma version\n🎬 Un film");
     // Nor are an empty line, or the caption itself when it starts with (or is only) one of the emoji
-    assert.equal(toggleLine("Ma version", all, 2, true).text, "Ma version", "an empty line can't be checked");
+    assert.equal(toggleLine("Ma version", all, 1, true).text, "Ma version", "an empty line can't be checked");
     for (const caption of ["🧐 Mystère.", "🧐", "📜"]) {
       const settled = settleText(caption, [], "fr");
-      assert.deepEqual([settled.text, settled.lines.map((l) => l.on)], [caption, [false, false, false, false]]);
+      assert.deepEqual([settled.text, settled.lines.map((l) => l.on)], [caption, [false, false, false, false, false]]);
     }
     assert.equal(settleText("Ma version\n🧐 \n📍\n🎬", all, "fr").text, "Ma version\n🎬", "an emoji without its text is removed");
-    assert.deepEqual(upgradeDraft({ caption: "Sans lignes" }).lines.map((l) => l.kind), ["place", "fact", "wiki", "recipe"]);
+    assert.deepEqual(upgradeDraft({ caption: "Sans lignes" }).lines.map((l) => l.kind), ["place", "art", "fact", "wiki", "recipe"]);
     // A caption starting with the emoji of an extra is still the caption
-    assert.equal(settleText("🎬 Moteur !", all, "fr").lines[4].on, false);
+    assert.equal(settleText("🎬 Moteur !", all, "fr").lines[5].on, false);
   });
 });

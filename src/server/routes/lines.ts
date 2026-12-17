@@ -5,12 +5,12 @@ import { proposeLine } from "../../core/claude.js";
 import { isEmptyLine, lineName, linkFor, mapsUrl, replaceLine, toggleLine, withCity, type TextAndLines } from "../../shared/lines.js";
 import { cleanPlace, type DraftDto, type EditLineRequest, type InfoLine, type LineResponse, type RefreshLineRequest } from "../../shared/types.js";
 import { MODEL } from "../config.js";
-import { buildLines, checkPlaceArticle, sameWords } from "../lines.js";
+import { buildLines, checkPlaceArticle, pageElsewhere, sameWords, typedArtworkUrl } from "../lines.js";
 import { findNearby } from "../nearby.js";
 import { findPlace } from "../places.js";
 import { currentSession, type SessionPhoto } from "../session.js";
 import { getDraft, patchDraft } from "../store.js";
-import { findArticle } from "../wikipedia.js";
+import { findArticle, type Position } from "../wikipedia.js";
 
 export const lineRoutes = new Hono();
 
@@ -52,11 +52,13 @@ async function setPlace(photo: SessionPhoto, index: number, line: InfoLine, name
   if (!before) return null;
   const lang = before.lang ?? "fr";
   const city = await cityFor(before, photo, includeMeta);
-  let article: string | null = null;
+  let article: Pick<InfoLine, "text" | "url"> | null = null;
   let message: string | undefined;
   let checked = true;
   try {
-    article = await checkPlaceArticle(name, { lang, city, location: includeMeta ? photo.location : null });
+    const location = includeMeta ? photo.location : null;
+    const url = await checkPlaceArticle(name, { lang, city, location });
+    article = url ? { text: "", url } : await pageElsewhere(name, lang, location);
   } catch {
     checked = false;
     message = "Wikipedia couldn't be reached: the 📜 line was not checked.";
@@ -73,7 +75,7 @@ async function setPlace(photo: SessionPhoto, index: number, line: InfoLine, name
       message = "Your 📜 title has no link yet: click its ↻.";
     } else if (article && old) {
       const { paused, ...wiki } = old;
-      next = replaceLine(next.text, next.lines, at, { ...wiki, text: "", url: article });
+      next = replaceLine(next.text, next.lines, at, { ...wiki, ...article });
       if (paused || isEmptyLine(old)) next = toggleLine(next.text, next.lines, at, true);
     } else {
       message = "No Wikipedia page found for this place.";
@@ -88,28 +90,41 @@ async function setPlace(photo: SessionPhoto, index: number, line: InfoLine, name
   return { draft: await saveLines(current, photo.id, next, { place: cleanPlace(name), placeSource: "owner", city }), message };
 }
 
-/** Any other line from the user's own text, with its link: built here, or a Wikipedia page that exists. Claude isn't asked. */
-async function setText(id: string, draft: DraftDto, index: number, line: InfoLine, text: string): Promise<LineResponse | null> {
+/** Any other line from the user's own text, with its link: built here, or a page that exists. Claude isn't asked. */
+async function setText(id: string, draft: DraftDto, index: number, line: InfoLine, text: string, near: Position | null): Promise<LineResponse | null> {
   const lang = draft.lang ?? "fr";
   const edited: InfoLine = { ...line, text, url: linkFor(line, text, lang) };
-  if (line.kind === "wiki") {
-    // A title, or the address of a page; only a page that exists
-    const title = /^https?:\/\/\S+\/wiki\/\S+$/.test(text) ? lineName({ ...line, text: "", url: text }) : text;
-    const titleLang = text.startsWith("https://en.") ? "en" : lang;
-    let url: string | null;
+  let message: string | undefined;
+  // A title, or the address of a page
+  const title = /^https?:\/\/\S+\/wiki\/\S+$/.test(text) ? lineName({ ...line, text: "", url: text }) : text;
+  if (line.kind === "art") {
+    // Kept as typed, with a link only if there is a page about it
+    edited.text = title;
     try {
-      url = await findArticle(title, titleLang, lang, { name: "", city: "" });
+      edited.url = (await typedArtworkUrl(title, lang, near)) ?? undefined;
+      if (!edited.url) message = "No page found for this artwork: no link.";
+    } catch {
+      message = "Wikipedia couldn't be reached: no link. Click ↻ to try again.";
+    }
+  }
+  if (line.kind === "wiki") {
+    // Only a page that exists
+    const titleLang = text.startsWith("https://en.") ? "en" : lang;
+    let page: Pick<InfoLine, "text" | "url"> | null;
+    try {
+      const url = await findArticle(title, titleLang, lang, { name: "", city: "" });
+      page = url ? { text: "", url } : await pageElsewhere(title, lang, near);
     } catch {
       return { draft, message: "Wikipedia couldn't be reached. Try again." };
     }
-    if (!url) return { draft, message: `No Wikipedia page called “${title}”.` };
-    Object.assign(edited, { text: "", url, paused: undefined });
+    if (!page) return { draft, message: `No Wikipedia page called “${title}”.` };
+    Object.assign(edited, page, { paused: undefined });
   }
   const current = unchanged(line, id, index);
   if (!current) return null;
   const old = lineName(line);
   if (old && !sameWords(old, lineName(edited))) edited.tried = [...(line.tried ?? []), old].slice(-MAX_TRIED);
-  return { draft: await saveLines(current, id, replaceLine(current.caption, current.lines ?? [], index, edited)) };
+  return { draft: await saveLines(current, id, replaceLine(current.caption, current.lines ?? [], index, edited)), message };
 }
 
 // The user's own text for one line. Its link is rebuilt; Claude isn't asked.
@@ -135,7 +150,7 @@ lineRoutes.post("/line/edit", async (c) => {
   }
 
   const result =
-    line.kind === "place" ? await setPlace(photo, req.index, line, text, req.includeMeta) : await setText(req.id, draft, req.index, line, text);
+    line.kind === "place" ? await setPlace(photo, req.index, line, text, req.includeMeta) : await setText(req.id, draft, req.index, line, text, req.includeMeta ? photo.location : null);
   if (!result) return c.json({ error: CHANGED }, 409);
   if (result.draft === draft) return c.json<LineResponse>(result); // no such page: nothing changed
   // Typed by the user: they want it in the caption
@@ -157,10 +172,18 @@ lineRoutes.post("/line", async (c) => {
     const result = await setPlace(photo, req.index, line, line.text, req.includeMeta);
     return result ? c.json<LineResponse>(result) : c.json({ error: CHANGED }, 409);
   }
+  const location = req.includeMeta ? photo.location : null;
   // A title or a dish typed by the user, still without its link
   if ((line.kind === "wiki" || line.kind === "recipe") && line.text && !line.url) {
-    const result = await setText(req.id, draft, req.index, line, line.text);
+    const result = await setText(req.id, draft, req.index, line, line.text, location);
     return result ? c.json<LineResponse>(result) : c.json({ error: CHANGED }, 409);
+  }
+  // An artwork without its link: looked for again; if there is no page, Claude may know another artwork
+  if (line.kind === "art" && line.text && !line.url) {
+    const result = await setText(req.id, draft, req.index, line, line.text, location);
+    if (!result) return c.json({ error: CHANGED }, 409);
+    const { url } = result.draft.lines?.[req.index] ?? {};
+    if (url || result.message?.startsWith("Wikipedia")) return c.json<LineResponse>(result);
   }
   if (!process.env.ANTHROPIC_API_KEY) return c.json({ error: "ANTHROPIC_API_KEY is missing: set it before starting the server." }, 400);
 
@@ -192,14 +215,14 @@ lineRoutes.post("/line", async (c) => {
             ? { name: found.name, road: found.road, source: found.source }
             : null,
       nearby,
-      location: req.includeMeta ? photo.location : null,
+      location,
       avoid,
       others: others.map((l) => `${l.emoji} ${lineName(l)}`),
     });
-    const value = { place: details.landmarkName, fact: details.funFact, wiki: details.wikiTitle, recipe: details.foodName, extra: details.extras[0]?.text ?? "" }[line.kind];
+    const value = { place: details.landmarkName, art: [details.artTitle, details.artArtist].filter(Boolean).join(", "), fact: details.funFact, wiki: details.wikiTitle, recipe: details.foodName, extra: details.extras[0]?.text ?? "" }[line.kind];
     if (!value && !spot) break; // nothing else to propose
     // `found` is also there for its street
-    const built = (await buildLines(details, { lang, found: found && { ...found, spot } })).find((l) => l.kind === line.kind);
+    const built = (await buildLines(details, { lang, location, found: found && { ...found, spot } })).find((l) => l.kind === line.kind);
     const taken = built?.kind === "extra" && others.some((l) => l.emoji === built.emoji);
     if (built && !taken && !avoid.some((v) => same(v, lineName(built)))) next = built;
     else if (value) avoid.push(value);

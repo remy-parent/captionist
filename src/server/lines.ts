@@ -1,10 +1,11 @@
-// Builds the optional lines under a caption (place, fun fact, Wikipedia, recipe, extras). Claude only gives
+// Builds the optional lines under a caption (place, artwork, fun fact, Wikipedia, recipe, extras). Claude only gives
 // names and facts; every link is built or checked here.
 import type { Details } from "../core/claude.js";
 import { mapsUrl, normWords, recipeUrl, withCity } from "../shared/lines.js";
 import type { InfoLine, Lang } from "../shared/types.js";
 import type { FoundPlace } from "./places.js";
-import { findArticle, wikipediaUrl } from "./wikipedia.js";
+import { findElsewhere } from "./wikidata.js";
+import { findArticle, findArtist, findArtwork, type Artwork, type Position, wikipediaUrl } from "./wikipedia.js";
 
 const MAX_EXTRAS = 2;
 
@@ -53,6 +54,28 @@ const placeArticle = (name: string, ctx: LinesContext) => wikipediaUrl(...placeA
 /** Same, but throws if Wikipedia can't be reached. */
 export const checkPlaceArticle = (name: string, ctx: Pick<LinesContext, "lang" | "city" | "location">) => findArticle(...placeArgs(name, ctx));
 
+/**
+ * The link of an artwork: its Wikipedia article, else its page on another site, else the article of its artist.
+ * Throws if Wikipedia can't be reached.
+ */
+async function artworkUrl(art: Artwork, lang: Lang, near?: Position | null): Promise<string | null> {
+  return (await findArtwork(art, lang)) ?? (await findElsewhere(art.title, lang, { artist: art.artist, near })) ?? (await findArtist(art.artist, lang));
+}
+
+/** Same, for an artwork typed by the user: "Impression, soleil levant, Claude Monet" has its artist after the last comma, or no artist at all. */
+export async function typedArtworkUrl(text: string, lang: Lang, near?: Position | null): Promise<string | null> {
+  const comma = text.lastIndexOf(",");
+  const split = comma > 0 ? { title: text.slice(0, comma).trim(), artist: text.slice(comma + 1).trim() } : null;
+  return (split?.artist && (await artworkUrl(split, lang, near))) || artworkUrl({ title: text, artist: "" }, lang, near);
+}
+
+/** The 📜 line of a place without a Wikipedia article: its page on another site, under the place's name. */
+export async function pageElsewhere(name: string, lang: Lang, near?: Position | null): Promise<Pick<InfoLine, "text" | "url"> | null> {
+  const title = name.split(",")[0]?.trim() ?? "";
+  const url = await findElsewhere(title, lang, { near });
+  return url ? { text: url.includes(".wikipedia.org/") ? "" : title, url } : null;
+}
+
 /** The lines proposed for one photo, most important first. All checked, except a place that isn't a landmark. */
 export async function buildLines(d: Details, ctx: LinesContext): Promise<InfoLine[]> {
   const lines: InfoLine[] = [];
@@ -65,8 +88,15 @@ export async function buildLines(d: Details, ctx: LinesContext): Promise<InfoLin
     }));
   const place = placeLine(d, ctx, wiki);
   if (place) lines.push(place);
+  if (d.artTitle) {
+    const url = await artworkUrl({ title: d.artTitle, artist: d.artArtist, wikiTitle: d.artWiki }, ctx.lang, ctx.location).catch(() => null);
+    lines.push({ kind: "art", emoji: "🎨", text: [d.artTitle, d.artArtist].filter(Boolean).join(", "), ...(url ? { url } : {}), on: true });
+  }
   if (d.funFact) lines.push({ kind: "fact", emoji: "🧐", text: d.funFact, on: true });
-  if (wiki) lines.push({ kind: "wiki", emoji: "📜", text: "", url: wiki, on: true });
+  const landmark = ctx.ownerPlace || (place?.text === d.landmarkName ? d.landmarkName : "");
+  const page = wiki ? { text: "", url: wiki } : landmark ? await pageElsewhere(landmark, ctx.lang, ctx.location) : null;
+  // The same page isn't linked twice
+  if (page && !lines.some((l) => l.url === page.url)) lines.push({ kind: "wiki", emoji: "📜", ...page, on: true });
   if (d.foodName) lines.push({ kind: "recipe", emoji: "🍽️", text: d.foodName, url: recipeUrl(d.foodName, ctx.lang), on: true });
   for (const extra of d.extras.slice(0, MAX_EXTRAS)) lines.push({ kind: "extra", ...extra, on: true });
   return lines;

@@ -20,6 +20,7 @@ export const recipeUrl = (food: string, lang: Lang): string =>
 /** The lines every draft has, in order, even when there is nothing to say: the user can fill them in. */
 const STANDARD = [
   { kind: "place", emoji: "📍" },
+  { kind: "art", emoji: "🎨" },
   { kind: "fact", emoji: "🧐" },
   { kind: "wiki", emoji: "📜" },
   { kind: "recipe", emoji: "🍽️" },
@@ -28,8 +29,11 @@ const STANDARD = [
 /** Nothing proposed or typed yet: shown with a placeholder, never checked, never in the text. */
 export const isEmptyLine = (l: InfoLine): boolean => !l.text && !l.url;
 
-/** The four standard lines, empty where there is none, then the extras. The same array if nothing is missing. */
-export function standardLines(lines: InfoLine[] = []): InfoLine[] {
+/** The standard lines, empty where there is none, then the extras. The same array if nothing is missing. */
+export function standardLines(before: InfoLine[] = []): InfoLine[] {
+  // 🎨 could be an extra before it became a standard line
+  const old = before.some((l) => l.kind === "art") ? undefined : before.find((l) => l.kind === "extra" && l.emoji === "🎨");
+  const lines = old ? before.map((l): InfoLine => (l === old ? { ...l, kind: "art" } : l)) : before;
   const standard = STANDARD.map(({ kind, emoji }): InfoLine => lines.find((l) => l.kind === kind) ?? { kind, emoji, text: "", on: false });
   const all = [...standard, ...lines.filter((l) => !standard.includes(l))];
   return all.length === lines.length && all.every((l, i) => l === lines[i]) ? lines : all;
@@ -104,7 +108,8 @@ export const linkFor = (line: InfoLine, text: string, lang: Lang, city?: string)
 
 /**
  * After the user edited the text: a line no longer there is unchecked, an edited one keeps the user's version.
- * A renamed place or dish gets a new link, unless the user removed or replaced the link. A typed "📍 name" fills the
+ * A renamed place or dish gets a new link, unless the user removed or replaced the link; a renamed artwork loses its
+ * link until the server finds the new one. A typed "📍 name" fills the
  * empty line. An emoji left without its text is removed. Everything else in the text is left as is.
  */
 export function settleText(text: string, before: InfoLine[], lang: Lang, city?: string): TextAndLines {
@@ -132,7 +137,7 @@ export function settleText(text: string, before: InfoLine[], lang: Lang, city?: 
     if (typed.text === old.text) {
       if (retyped) url = old.url;
     } else if (typed.text && (retyped || (isEmptyLine(old) && !typed.url) || (old.url && typed.url === old.url))) {
-      url = linkFor(old, typed.text, lang, city) ?? typed.url;
+      url = old.kind === "art" ? undefined : (linkFor(old, typed.text, lang, city) ?? typed.url);
     }
     const edited = { ...old, text: typed.text, url, on: true };
     if (url !== typed.url) rows[r] = formatLine(edited);
@@ -169,6 +174,18 @@ export function replaceLine(text: string, lines: InfoLine[], index: number, line
   const at = matchRows(rows, lines).indexOf(index);
   if (at >= 0) rows[at] = formatLine(line);
   return { text: rows.join("\n"), lines: lines.map((l, i) => (i === index ? line : l)) };
+}
+
+/**
+ * The lines the user typed or renamed in the text and that only the server can link: 📍 (its Wikipedia page is checked
+ * again), 🎨 and 📜. Not a place with the user's own link.
+ */
+export function linesToCheck(before: InfoLine[], after: InfoLine[]): { index: number; text: string }[] {
+  return after.flatMap((l, index) => {
+    const toLink = l.kind === "place" ? l.url?.startsWith(mapsUrl("")) : (l.kind === "art" || l.kind === "wiki") && !l.url;
+    const changed = l.text !== before.find((b) => b.kind === l.kind)?.text;
+    return l.on && l.text && toLink && changed ? [{ index, text: l.text }] : [];
+  });
 }
 
 /** The title of a Wikipedia page, from its address. */

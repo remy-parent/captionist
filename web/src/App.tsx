@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errMsg } from "../../src/shared/errors";
-import { mapsUrl, settleText, type TextAndLines, toggleLine } from "../../src/shared/lines";
+import { linesToCheck, settleText, type TextAndLines, toggleLine } from "../../src/shared/lines";
 import {
   DEFAULT_TONES,
   type ConfigResponse,
@@ -235,19 +235,13 @@ export default function App() {
     void updateDraft(id, draftOf(id)?.status === "written" ? { caption: text, status: "approved" } : { caption: text });
   }
 
-  /** Returns the index of a line typed in the text that the server must check: a renamed 📍 (its Wikipedia page), or a 📜 title without its link. */
-  function editCaption(id: string, caption: string): number | null {
+  /** Returns the lines typed in the text that the server must check: their link, or their Wikipedia page. */
+  function editCaption(id: string, caption: string): { index: number; text: string }[] {
     const draft = draftOf(id);
-    if (!draft) return null;
+    if (!draft) return [];
     const settled = settleText(caption, draft.lines ?? [], draft.lang ?? "fr", draft.city);
     saveText(id, settled);
-    const at = settled.lines.findIndex((l) => l.kind === "place");
-    const place = settled.lines[at];
-    const before = draft.lines?.find((l) => l.kind === "place");
-    // With the user's own link, nothing to rebuild
-    if (place?.on && place.url?.startsWith(mapsUrl("")) && place.text !== before?.text) return at;
-    const page = settled.lines.findIndex((l) => l.kind === "wiki" && l.on && l.text && !l.url);
-    return page >= 0 && settled.lines[page]?.text !== draft.lines?.[page]?.text ? page : null;
+    return linesToCheck(draft.lines ?? [], settled.lines);
   }
 
   /** `text`: what the caption box shows, saved or not. */

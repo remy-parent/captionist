@@ -104,8 +104,13 @@ function detailsRule(lang: Lang, withPlaceName: boolean): string {
     ? [
         "The caption field holds the caption only. The other fields become optional lines under it: fill one in only when you are sure, " +
           'otherwise leave it empty ("" or []). Nothing is better than something wrong. Never write a URL or a web address: the app builds the links.',
-        "- landmark_name, landmark_city: a landmark, monument or famous artwork visible in the photo, and its city, only if the image and the context make you sure of it. " +
+        "- landmark_name, landmark_city: a landmark, monument or famous place visible in the photo, and its city, only if the image and the context make you sure of it. " +
+          "A painting or a sculpture goes in art_title; it is also the landmark only if it is one itself (a fountain, an outdoor monument). " +
           "A street only if it is world-famous, like the Champs-Élysées; never an ordinary street.",
+        "- art_title, art_artist: a painting, sculpture or other known artwork clearly recognizable in the photo, under its usual title, and its artist. " +
+          "Nearby artworks or museums listed in the message are hints, not proof: the image must show the work. Never guess a title or an artist: " +
+          "a style or a look-alike isn't enough. Sure of the work but not of the artist: leave art_artist empty. Not sure of the work: leave everything empty.",
+        "- art_wiki: the exact title of that artwork's article on the English Wikipedia, if it has one (\"Guernica (Picasso)\"). Never the artist's article.",
         "- fun_fact: one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place, or simply what the photo shows: " +
           "a metro, an animal, a dish, an object, a sport. It doesn't need a landmark: for a photo in the Paris metro, a fact about the Paris metro. " +
           "If you give a Wikipedia article, look for a fact on the same subject. Empty only if you aren't sure of any. Never about the people.",
@@ -123,8 +128,13 @@ function detailsRule(lang: Lang, withPlaceName: boolean): string {
     : [
         "Le champ caption contient uniquement la légende. Les autres champs deviennent des lignes facultatives en dessous : ne remplis un champ que si tu es sûr de toi, " +
           'sinon laisse-le vide ("" ou []). Mieux vaut rien qu\'une erreur. N\'écris jamais d\'URL ni d\'adresse web : c\'est l\'application qui construit les liens.',
-        "- landmark_name, landmark_city : un monument, un lieu célèbre ou une œuvre connue visible sur la photo, et sa ville, seulement si l'image et le contexte te rendent sûr de toi. " +
+        "- landmark_name, landmark_city : un monument ou un lieu célèbre visible sur la photo, et sa ville, seulement si l'image et le contexte te rendent sûr de toi. " +
+          "Un tableau ou une sculpture va dans art_title ; c'est aussi le monument seulement s'il en est un lui-même (une fontaine, un monument en plein air). " +
           "Une rue seulement si elle est très connue, comme les Champs-Élysées ; jamais une rue ordinaire.",
+        "- art_title, art_artist : un tableau, une sculpture ou une autre œuvre connue clairement reconnaissable sur la photo, sous son titre habituel, et son artiste. " +
+          "Les œuvres d'art ou musées proches listés dans le message sont des indices, pas des preuves : c'est l'image qui doit montrer l'œuvre. Ne devine jamais un titre ni un artiste : " +
+          "un style ou une ressemblance ne suffit pas. Sûr de l'œuvre mais pas de l'artiste : laisse art_artist vide. Pas sûr de l'œuvre : laisse tout vide.",
+        "- art_wiki : le titre exact de l'article de cette œuvre sur Wikipédia en français, s'il existe (« Guernica (Picasso) »). Jamais l'article de l'artiste.",
         "- fun_fact : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu, ou simplement ce que montre la photo : " +
           "un métro, un animal, un plat, un objet, un sport. Pas besoin d'un monument : pour une photo dans le métro de Paris, un fait sur le métro de Paris. " +
           "Si tu donnes un article Wikipédia, cherche un fait sur le même sujet. Vide seulement si tu n'es sûr d'aucun. Jamais sur les personnes.",
@@ -303,7 +313,9 @@ export function systemPrompt(
       `Length: ${obvious ? "a single short line, about 15 words at most" : short ? "one short, punchy line, about 15 words at most" : "2 to 3 sentences"}.`,
       "If context is given (who, where, why), start from it.",
       "No hashtags, no quotation marks.",
-      "Never invent a name or a place: only use those given in the context, or text clearly legible in the photo. " +
+      "Be specific: when the caption speaks of a bridge, monument, fountain, square, building or artwork whose name is known, call it by that name (\"the Golden Gate Bridge\", not \"a bridge\"), whatever the tone. " +
+        "The name is known if the message gives it and the image matches, if it can be read in the photo, or if you recognize the place beyond doubt. Otherwise stay general, without guessing.",
+      "Never invent a name or a place: only use those known in this way. Never name an ordinary street or an address. " +
         "Never use GPS coordinates to name a place. Humour stays kind: never make fun of the people in the photo.",
       given,
       voice,
@@ -329,7 +341,9 @@ export function systemPrompt(
     `Longueur : ${obvious ? "une seule ligne courte, une quinzaine de mots maximum" : short ? "une seule phrase courte et percutante, une quinzaine de mots maximum" : "2 à 3 phrases"}.`,
     "Si un contexte est fourni (qui, où, pourquoi), pars de lui en priorité.",
     "Pas de hashtags, pas de guillemets.",
-    "N'invente jamais de prénom ni de lieu : n'utilise que ceux du contexte, ou un texte clairement lisible sur la photo. " +
+    "Sois précis : quand la légende parle d'un pont, d'un monument, d'une fontaine, d'une place, d'un bâtiment ou d'une œuvre dont le nom est connu, appelle-le par son nom (« le pont du Gard », pas « un pont »), quel que soit le ton. " +
+      "Le nom est connu si le message le donne et que l'image correspond, s'il est lisible sur la photo, ou si tu reconnais le lieu sans aucun doute. Sinon, reste général, sans deviner.",
+    "N'invente jamais de prénom ni de lieu : n'utilise que ceux connus de cette façon. Ne nomme jamais une rue ordinaire ni une adresse. " +
       "Les coordonnées GPS ne servent jamais à nommer un lieu. L'humour reste bienveillant : ne te moque jamais des personnes présentes sur la photo.",
     given,
     voice,
@@ -380,11 +394,11 @@ export type DescribeInput = {
 const KINDS: Record<Lang, Record<NearbyKind, string>> = {
   fr: {
     fountain: "fontaine", artwork: "œuvre d'art", monument: "monument", attraction: "attraction", museum: "musée",
-    viewpoint: "point de vue", historic: "lieu historique", park: "parc", garden: "jardin", square: "place",
+    viewpoint: "point de vue", historic: "lieu historique", bridge: "pont", tower: "tour", worship: "lieu de culte", park: "parc", garden: "jardin", square: "place",
   },
   en: {
     fountain: "fountain", artwork: "artwork", monument: "monument", attraction: "attraction", museum: "museum",
-    viewpoint: "viewpoint", historic: "historic site", park: "park", garden: "garden", square: "square",
+    viewpoint: "viewpoint", historic: "historic site", bridge: "bridge", tower: "tower", worship: "place of worship", park: "park", garden: "garden", square: "square",
   },
 };
 
@@ -507,6 +521,9 @@ const DETAILS_FORMAT = {
       ...CAPTION_FORMAT.schema.properties,
       landmark_name: str("Landmark visible in the photo, or empty."),
       landmark_city: str("City of that landmark, or empty."),
+      art_title: str("Title of the artwork recognized in the photo, or empty."),
+      art_artist: str("Artist of that artwork, or empty."),
+      art_wiki: str("Exact title of that artwork's Wikipedia article, or empty. Not a URL."),
       fun_fact: str("One short, well-established fact, or empty."),
       wiki_title: str("Exact Wikipedia article title, or empty. Not a URL."),
       wiki_lang: { type: "string", enum: ["fr", "en"] },
@@ -522,7 +539,7 @@ const DETAILS_FORMAT = {
         },
       },
     },
-    required: ["caption", "landmark_name", "landmark_city", "fun_fact", "wiki_title", "wiki_lang", "food_name", "extras"],
+    required: ["caption", "landmark_name", "landmark_city", "art_title", "art_artist", "art_wiki", "fun_fact", "wiki_title", "wiki_lang", "food_name", "extras"],
     additionalProperties: false,
   },
 } as const;
@@ -543,6 +560,10 @@ export type Details = {
   landmarkCity: string;
   /** The place given by Photos, under its well-known name in the caption's language. */
   placeName: string;
+  artTitle: string;
+  artArtist: string;
+  /** Title of the artwork's Wikipedia article, as Claude believes it to be. */
+  artWiki: string;
   funFact: string;
   wikiTitle: string;
   wikiLang: Lang;
@@ -593,7 +614,7 @@ export function cleanCaption(raw: string, style: Style, emoji = false): string |
 const LINK = /:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|org|net|fr|io|info|eu)\b/i;
 const NOTHING = /^(?:none|null|n\/a|unknown|aucune?|inconnue?|rien)\.?$/i;
 /** Emoji of the lines the server builds: an extra can't pass for one of them. */
-const RESERVED = ["📍", "🧐", "📜", "🍽"];
+const RESERVED = ["📍", "🎨", "🧐", "📜", "🍽"];
 
 /** A field as plain text on one line; "" if it is missing, too long, or contains a link. */
 function field(value: unknown, maxChars: number): string {
@@ -616,6 +637,9 @@ function cleanDetails(raw: Record<string, unknown>, lang: Lang): Details {
     landmarkName: field(raw.landmark_name, 100),
     landmarkCity: field(raw.landmark_city, 60),
     placeName: field(raw.place_name, 160),
+    artTitle: field(raw.art_title, 120),
+    artArtist: field(raw.art_artist, 80),
+    artWiki: field(raw.art_wiki, 150),
     funFact: field(raw.fun_fact, 240),
     wikiTitle: field(raw.wiki_title, 150),
     wikiLang: raw.wiki_lang === "fr" || raw.wiki_lang === "en" ? raw.wiki_lang : lang,
@@ -718,6 +742,7 @@ export type ProposeInput = ContextInput & {
 /** The fields Claude fills in for each kind of line. */
 const LINE_FIELDS = {
   place: ["landmark_name", "landmark_city"],
+  art: ["art_title", "art_artist", "art_wiki"],
   fact: ["fun_fact"],
   wiki: ["wiki_title", "wiki_lang", "landmark_name", "landmark_city"],
   recipe: ["food_name"],
@@ -728,8 +753,12 @@ const LINE_FIELDS = {
 const LINE_TEXT: Record<Lang, Record<InfoLine["kind"], string>> = {
   fr: {
     place:
-      "un {autre }monument, lieu célèbre ou œuvre connue, visible sur la photo ou tout près (landmark_name), et sa ville (landmark_city). " +
+      "un {autre }monument ou lieu célèbre, visible sur la photo ou tout près (landmark_name), et sa ville (landmark_city). " +
       "Une rue seulement si elle est très connue, comme les Champs-Élysées ; jamais une rue ordinaire",
+    art:
+      "une {autre }œuvre connue (tableau, sculpture…) clairement reconnaissable sur la photo : son titre habituel (art_title), son artiste (art_artist, vide si tu n'en es pas sûr) " +
+      "et le titre exact de son article sur Wikipédia en français s'il existe (art_wiki), jamais celui de l'artiste. " +
+      "Les œuvres et musées proches ne sont que des indices : ne devine jamais un titre ni un artiste",
     fact:
       "une {autre }anecdote (fun_fact) : une seule phrase courte (25 mots maximum), un fait surprenant et bien établi sur le monument, le lieu, " +
       "ou simplement ce que montre la photo (un métro, un animal, un plat, un objet), jamais sur les personnes",
@@ -741,8 +770,12 @@ const LINE_TEXT: Record<Lang, Record<InfoLine["kind"], string>> = {
   },
   en: {
     place:
-      "a{nother} landmark, monument or famous artwork, visible in the photo or right next to it (landmark_name), and its city (landmark_city). " +
+      "a{nother} landmark, monument or famous place, visible in the photo or right next to it (landmark_name), and its city (landmark_city). " +
       "A street only if it is world-famous, like the Champs-Élysées; never an ordinary street",
+    art:
+      "a{nother} known artwork (painting, sculpture…) clearly recognizable in the photo: its usual title (art_title), its artist (art_artist, empty if you aren't sure) " +
+      "and the exact title of its article on the English Wikipedia if there is one (art_wiki), never the artist's. " +
+      "Nearby artworks and museums are only hints: never guess a title or an artist",
     fact:
       "a{nother} fun fact (fun_fact): one short sentence (25 words at most), a surprising and well-established fact about the landmark, the place, " +
       "or simply what the photo shows (a metro, an animal, a dish, an object), never about the people",

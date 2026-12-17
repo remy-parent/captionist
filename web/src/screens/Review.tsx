@@ -6,6 +6,7 @@ import { formatMeta, LineName, PeopleEditor, StatusChip, Thumb, ToneChecks } fro
 /** Shown in a line that has nothing yet. */
 const PLACEHOLDERS: Record<InfoLine["kind"], string> = {
   place: "Add a place",
+  art: "Add an artwork",
   fact: "Add a fun fact",
   wiki: "Add a Wikipedia page",
   recipe: "Add a dish",
@@ -19,8 +20,8 @@ type Props = {
   committing: boolean;
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
-  /** Returns the index of a line typed in the text that the server must check with `onRefreshLine` (📍 or 📜). */
-  onCaption: (id: string, text: string) => number | null;
+  /** Returns the lines typed in the text that the server must check with `onEditLine`. */
+  onCaption: (id: string, text: string) => { index: number; text: string }[];
   /** Adds one line to the text shown in the caption box, or removes it; doesn't regenerate. */
   onLine: (id: string, text: string, index: number, on: boolean) => void;
   /** Another proposal for one line, or the first one if it is empty. Resolves to a message when something couldn't be done. */
@@ -110,7 +111,7 @@ type RowProps = {
   error: string | undefined;
   onToggleApprove: (id: string) => void;
   onToggleSkip: (id: string) => void;
-  onCaption: (id: string, text: string) => number | null;
+  onCaption: (id: string, text: string) => { index: number; text: string }[];
   onLine: (id: string, text: string, index: number, on: boolean) => void;
   onRefreshLine: (id: string, index: number) => Promise<string | null>;
   onEditLine: (id: string, index: number, text: string) => Promise<string | null>;
@@ -169,10 +170,10 @@ function Row({
     if (message) setLineMessage({ index, text: message });
   }
 
-  function saveCaption() {
+  async function saveCaption() {
     if (text === draft?.caption) return;
-    const renamed = onCaption(photo.id, text);
-    if (renamed !== null) void change(renamed, onRefreshLine(photo.id, renamed));
+    const typed = onCaption(photo.id, text);
+    for (const { index, text: name } of typed) await change(index, onEditLine(photo.id, index, name));
   }
 
   // A regeneration replaces the local text
@@ -231,7 +232,7 @@ function Row({
             value={text}
             disabled={working !== null}
             onChange={(e) => setText(e.target.value)}
-            onBlur={saveCaption}
+            onBlur={() => void saveCaption()}
           />
         ) : (
           <div className="placeholder">

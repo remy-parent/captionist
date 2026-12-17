@@ -31,7 +31,7 @@ export function normalizeTones(value: unknown): Tone[] {
 
 /** A proposal for a line under the caption: "📍 Monaco : https://…". Links are built by the app, never by Claude. */
 export type InfoLine = {
-  kind: "place" | "fact" | "wiki" | "recipe" | "extra";
+  kind: "place" | "art" | "fact" | "wiki" | "recipe" | "extra";
   emoji: string;
   /** Empty when the line is only a link (Wikipedia). No text and no link: an empty line, for the user to fill in. */
   text: string;
@@ -47,7 +47,7 @@ export type InfoLine = {
 export type DraftDto = {
   /** The whole text, checked lines included: written to Photos and copied as is. */
   caption: string;
-  /** Lines under the caption, in order: 📍, 🧐, 📜 and 🍽️, always there but maybe empty, then the extras. */
+  /** Lines under the caption, in order: 📍, 🎨, 🧐, 📜 and 🍽️, always there but maybe empty, then the extras. */
   lines?: InfoLine[];
   status: DraftStatus;
   /** Context entered for this photo at generation time. */
